@@ -4,6 +4,9 @@
     python -m bookkeeper.cli.main init-db --db demo.db
     python -m bookkeeper.cli.main inject obs.json --db demo.db
     python -m bookkeeper.cli.main run-batch weekly-2026-W52 --profile course --db demo.db
+    python -m bookkeeper.cli.main schedule preflight --db demo.db
+    python -m bookkeeper.cli.main schedule trigger weekly --scheduled-at 2026-12-20T09:00:00+08:00 --db demo.db
+    python -m bookkeeper.cli.main metrics --db demo.db
     python -m bookkeeper.cli.main issues list --db demo.db
     python -m bookkeeper.cli.main issues answer <issue_id> --category PE-FOOD --db demo.db
     python -m bookkeeper.cli.main status --db demo.db
@@ -35,12 +38,14 @@ reports_app = typer.Typer(help="周报、月报、年报与快照（M5B／M5C）
 periods_app = typer.Typer(help="月结、年结与例外封存（M5B／M5C）")
 vision_app = typer.Typer(help="本地视觉补证与显式提交（M6）")
 imports_app = typer.Typer(help="历史 Markdown 暂存、审核、提交与基线（M6）")
+schedule_app = typer.Typer(help="本地调度、只读预检与触发恢复（M8）")
 app.add_typer(issues_app, name="issues")
 app.add_typer(refunds_app, name="refunds")
 app.add_typer(reports_app, name="reports")
 app.add_typer(periods_app, name="periods")
 app.add_typer(vision_app, name="vision")
 app.add_typer(imports_app, name="imports")
+app.add_typer(schedule_app, name="schedule")
 
 
 def _conn(db: Path | None):
@@ -408,12 +413,127 @@ def cmd_run_batch(
     profile: Profile = typer.Option(Profile.COURSE),
     db: Path | None = typer.Option(None),
     target_period: str | None = typer.Option(None),
+    sources_config: Path | None = typer.Option(None, "--sources-config"),
+    runtime_dir: Path | None = typer.Option(None, "--runtime-dir"),
+    collect_until: str | None = typer.Option(None, "--collect-until"),
 ) -> None:
-    conn = _conn(db)
-    registry = load_registry(profile)
-    summary = run_batch(conn, batch_key, registry,
-                        target_period=target_period)
-    typer.echo(json.dumps(summary, ensure_ascii=False, indent=2))
+    """执行批次（batch_key 为位置参数）；可选显式来源装配配置。"""
+    from bookkeeper.services.locks import FileLock, LockBusy
+    from bookkeeper.services.posting import PostingConflictError
+    from bookkeeper.services.scheduling import batch_lock_name, default_lock_dir
+    from bookkeeper.services.source_assembly import build_run_context
+    from bookkeeper.services.vision import BusinessReject
+
+    if sources_config is None:
+        if runtime_dir is not None or collect_until is not None:
+            raise typer.BadParameter(
+                "--runtime-dir 与 --collect-until 需配合 --sources-config 使用")
+        conn = _conn(db)
+        registry = load_registry(profile)
+        summary = run_batch(conn, batch_key, registry,
+                            target_period=target_period)
+        typer.echo(json.dumps(summary, ensure_ascii=False, indent=2))
+        return
+
+    if db is None or runtime_dir is None or collect_until is None:
+        raise typer.BadParameter(
+            "使用 --sources-config 时必须显式提供 --db、--runtime-dir 与 --collect-until")
+
+    conn = None
+    lk = None
+    try:
+        conn = _conn(db)
+        registry = load_registry(profile)
+        ctx = build_run_context(registry, sources_config, runtime_dir=runtime_dir)
+        # 与 schedule trigger 使用同一 batch_lock_name 与默认锁目录 <db目录>/locks
+        lk = FileLock(default_lock_dir(conn), batch_lock_name(batch_key))
+        if not lk.acquire(conn=None, blocking=True, timeout=5):
+            raise LockBusy(f"批次互斥锁繁忙: {batch_key}")
+        summary = run_batch(conn, batch_key, registry,
+                            trigger_type="weekly", context=ctx,
+                            collect_until=collect_until,
+                            target_period=target_period)
+    except (ValueError, LockBusy, OSError, sqlite3.Error,
+            PostingConflictError, BusinessReject) as exc:
+        _m6_error(exc)
+    finally:
+        if lk is not None:
+            lk.release()
+        if conn is not None:
+            conn.close()
+    typer.echo(json.dumps(summary, ensure_ascii=False, indent=2, default=str))
+
+
+@schedule_app.command("preflight")
+def schedule_preflight(
+    db: Path = typer.Option(..., "--db"),
+    profile: Profile = typer.Option(Profile.COURSE),
+    sources_config: Path | None = typer.Option(None, "--sources-config"),
+    runtime_dir: Path | None = typer.Option(None, "--runtime-dir"),
+) -> None:
+    """逻辑只读预检（不改业务表/审计/主库数据；WAL 模式可能创建/更新 -shm/-wal 文件）。"""
+    from bookkeeper.services.scheduling import run_preflight
+
+    def operation(conn):
+        return run_preflight(
+            conn, load_registry(profile), runtime_dir=runtime_dir,
+            sources_config=sources_config)
+
+    _run_m6_command(db, operation, readonly=True)
+
+
+@schedule_app.command("trigger")
+def schedule_trigger_cmd(
+    trigger_type: str,
+    scheduled_at: str = typer.Option(..., "--scheduled-at"),
+    period: str | None = typer.Option(None, "--period"),
+    batch_key: str | None = typer.Option(None, "--batch-key"),
+    merge_group: str | None = typer.Option(None, "--merge-group"),
+    finalize: bool = typer.Option(False, "--finalize/--no-finalize"),
+    db: Path = typer.Option(..., "--db"),
+    profile: Profile = typer.Option(Profile.COURSE),
+    sources_config: Path | None = typer.Option(None, "--sources-config"),
+    runtime_dir: Path | None = typer.Option(None, "--runtime-dir"),
+    collect_until: str | None = typer.Option(None, "--collect-until"),
+    lock_timeout: float = typer.Option(5.0, "--lock-timeout"),
+) -> None:
+    """触发调度（TRIGGER_TYPE 为位置参数：preflight/weekly/monthly_close/annual_close/manual_replay/recovery）。"""
+    from bookkeeper.services.locks import LockBusy
+    from bookkeeper.services.posting import PostingConflictError
+    from bookkeeper.services.scheduling import execute_trigger
+    from bookkeeper.services.source_assembly import build_run_context
+    from bookkeeper.services.vision import BusinessReject
+
+    if sources_config is not None and runtime_dir is None:
+        raise typer.BadParameter("--sources-config 需要显式 --runtime-dir")
+
+    conn = None
+    try:
+        conn = _conn(db)
+        registry = load_registry(profile)
+        ctx = (build_run_context(registry, sources_config, runtime_dir=runtime_dir)
+               if sources_config is not None else None)
+        result = execute_trigger(
+            conn, registry, trigger_type, scheduled_at,
+            target_period=period, merge_group=merge_group, context=ctx,
+            collect_until=collect_until, target_batch_key=batch_key,
+            finalize=finalize, lock_timeout=lock_timeout,
+            runtime_dir=runtime_dir, sources_config=sources_config)
+    except (ValueError, LockBusy, OSError, sqlite3.Error,
+            PostingConflictError, BusinessReject) as exc:
+        _m6_error(exc)
+    finally:
+        if conn is not None:
+            conn.close()
+    typer.echo(json.dumps(result, ensure_ascii=False, indent=2, default=str))
+
+
+@app.command("metrics")
+def metrics_cmd(db: Path = typer.Option(..., "--db")) -> None:
+    """逻辑只读重算指标计数（不改业务表/审计；WAL 模式可能创建/更新 -shm/-wal 文件）。"""
+    from bookkeeper.services.metrics import compute_metrics
+
+    _run_m6_command(db, lambda conn: compute_metrics(conn), readonly=True)
 
 
 @refunds_app.command("allocate")

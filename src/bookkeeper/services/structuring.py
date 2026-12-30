@@ -49,15 +49,28 @@ def default_parser_version(source_type: str) -> str:
 
 def _register_builtin_parsers() -> None:
     from bookkeeper.services.parsers import (
+        lingguang_payment,
         mock_lingguang_payment,
         mock_taobao_order,
+        taobao_order,
     )
+    # 先注册 mock 并固定默认版本，再非默认注册两个真实解析器
     register_parser(mock_taobao_order.SOURCE_TYPE,
                     mock_taobao_order.PARSER_VERSION,
-                    mock_taobao_order.parse)
+                    mock_taobao_order.parse,
+                    default=True)
     register_parser(mock_lingguang_payment.SOURCE_TYPE,
                     mock_lingguang_payment.PARSER_VERSION,
-                    mock_lingguang_payment.parse)
+                    mock_lingguang_payment.parse,
+                    default=True)
+    register_parser(lingguang_payment.SOURCE_TYPE,
+                    lingguang_payment.PARSER_VERSION,
+                    lingguang_payment.parse,
+                    default=False)
+    register_parser(taobao_order.SOURCE_TYPE,
+                    taobao_order.PARSER_VERSION,
+                    taobao_order.parse,
+                    default=False)
 
 
 _register_builtin_parsers()
@@ -402,6 +415,19 @@ def parse_evidence(conn: sqlite3.Connection, ctx, *,
             source_type=source.source_type)
     except ParseFailure as exc:
         problems = str(exc).split(";")
+        _finalize_run(conn, run["parse_run_id"],
+                      status=ParseRunStatus.FAILED_DETERMINISTIC.value,
+                      error=";".join(problems))
+        audit(conn, action="parse_run", result="failed_deterministic",
+              evidence_id=evidence_id,
+              decision=json.dumps({"problems": problems,
+                                   "parser_version": version}))
+        return ParseOutcome(ok=False, problems=problems,
+                            gap_reason="parse_failed")
+    except Exception as exc:
+        # 非 ParseFailure 解析异常兜底（不捕 BaseException）：
+        # 只落安全码，绝不回显异常原文；由 capture 既有失败路径登记缺口
+        problems = [f"parser_exception:{type(exc).__name__}"]
         _finalize_run(conn, run["parse_run_id"],
                       status=ParseRunStatus.FAILED_DETERMINISTIC.value,
                       error=";".join(problems))

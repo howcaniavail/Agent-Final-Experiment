@@ -29,24 +29,35 @@ class FileLock:
 
     def acquire(self, conn: sqlite3.Connection | None = None,
                 blocking: bool = False, timeout: float = 0) -> bool:
+        """获取互斥锁（始终 LOCK_EX|LOCK_NB）。
+
+        - blocking=False：尝试一次，冲突即关闭 fd 返回 False；
+        - blocking=True：在 deadline 前短间隔重试，到期关闭 fd 返回 False；
+          timeout <= 0 时至多尝试一次即超时。
+        - 本实例已持有锁时重复调用直接返回 True，不覆盖文件描述符。
+        """
+        if self._fh is not None:
+            return True
         self.lock_dir.mkdir(parents=True, exist_ok=True)
         path = self.lock_dir / f"{self.name}.lock"
-        self._fh = open(path, "a+")
-        flags = fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB)
-        deadline = time.monotonic() + timeout
+        fh = open(path, "a+")
+        flags = fcntl.LOCK_EX | fcntl.LOCK_NB
+        deadline = time.monotonic() + max(0.0, timeout)
         while True:
             try:
-                fcntl.flock(self._fh.fileno(), flags)
+                fcntl.flock(fh.fileno(), flags)
                 break
             except BlockingIOError:
-                if not blocking or time.monotonic() >= deadline:
-                    self._fh.close()
+                remaining = deadline - time.monotonic()
+                if not blocking or timeout <= 0 or remaining <= 0:
+                    fh.close()
                     self._fh = None
                     if conn is not None:
                         audit(conn, action="lock", result="busy",
                               decision=f'{{"resource": "{self.name}"}}')
                     return False
-                time.sleep(0.05)
+                time.sleep(min(0.05, remaining))
+        self._fh = fh
         self._fh.seek(0)
         self._fh.truncate()
         self._fh.write(f"holder={self.holder} pid={os.getpid()}\n")

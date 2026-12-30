@@ -131,8 +131,9 @@ def test_constants_and_no_mock_reuse_or_default_override():
     assert tbo.SOURCE_TYPE == "order"
     assert tbo.PARSER_VERSION != mock_taobao_order.PARSER_VERSION
     assert tbo.parse is not mock_taobao_order.parse
-    # 隔离实现不得修改共享解析器默认注册（默认 order 仍为 mock）
-    assert ("order", "taobao-order-1.0") not in PARSER_REGISTRY
+    # M7 统一集成后允许非默认注册，但默认 order 仍必须为 mock（不得覆盖默认）
+    assert ("order", "taobao-order-1.0") in PARSER_REGISTRY
+    assert PARSER_REGISTRY[("order", "taobao-order-1.0")] is tbo.parse
     assert default_parser_version("order") == mock_taobao_order.PARSER_VERSION
 
 
