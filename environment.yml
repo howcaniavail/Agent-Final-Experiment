@@ -1,0 +1,11 @@
+name: bookkeeper-dev
+dependencies:
+  - python=3.12
+  - pip
+  - pip:
+      - pydantic==2.13.4
+      - typer==0.25.1
+      - PyYAML==6.0.4
+      - pytest==9.2.0
+      - tzdata==2026.6
+      - Pillow==11.3.0

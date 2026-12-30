@@ -1,0 +1,95 @@
+# ============================================================
+# 共享规则注册表（profile: shared）—— M0 基线
+# 版本：1.0.0  基线日期：2026-12-28
+# 说明：shared 保存两套配置共同遵守的决策顺序、入账门槛、
+#   去重原则与系统保留类目。任何条目不得削弱证据保存、幂等、
+#   防重复、审计和安全约束。
+# ============================================================
+
+profile: shared
+version: "1.0.0"
+baseline_date: "2026-12-28"
+
+# 分类决策顺序（工作流 v2.0 §8.5）
+decision_order:
+  - 用户本次明确指令
+  - 个人特殊规则（personal 层）
+  - 通用长期规则（course/shared 层）
+  - 有效历史先例
+  - 窄范围新判断
+  - 集中提问
+  - 配置化兜底
+generalization_rules:
+  - 只确认本笔时保存单笔先例；相同上下文可复用有效先例
+  - 用户明确“以后都按此处理”才形成长期规则
+  - 场景发生实质变化时只询问变化部分
+
+# 常规正式入账门槛（工作流 v2.0 §8.4）
+posting_gate:
+  personal_consumption_confirmed: true
+  paid_amount_confirmed: true
+  duplicate_status: confirmed_not_duplicate
+note: 分类是否明确不属于入账门槛，因此可走分类兜底；年结暂估是独立、带披露的最终处置
+
+# 去重与核查原则（工作流 v2.0 §8.2）
+dedup_principles:
+  - L1 图片：SHA-256 识别完全重复文件；dHash 只生成近似候选
+  - L2 来源观察：稳定平台 ID 优先，确定性字段组合辅助
+  - L3 跨源核账：高置信一对一订单—支付关联，保留全部证据
+  - 模糊匹配（dHash、商户前缀、相似金额）只能生成疑似重复候选，不能自动删除或合并
+  - response_hash 只用于验证原始响应完整性，不作为交易唯一身份
+
+# 系统保留类目（不占用户预算类目清单，两套配置共用机制）
+system_reserved_categories:
+  - category_id: SYS-UNCLASSIFIED-EXPENSE
+    name: 待分类支出
+    direction: expense
+    used_by: [course]
+    note: 分类兜底目标（course）；见差异台账 D001
+  - category_id: SYS-UNLINKED-CONSUMPTION
+    name: 未关联消费
+    direction: expense
+    used_by: [course, personal]
+    note: 支付已确认属个人消费但未找到消费订单时的入账类目
+  - category_id: SYS-PENDING-VERIFICATION
+    name: 待核实支出
+    direction: expense
+    used_by: [course]
+    note: 年结清算时用途仍不明但金额可取得的事项（course）；personal 对应入备用金
+
+rules:
+  - rule_id: SHARED-001
+    rule_type: interaction
+    name: 消费属性区分义务
+    statement: 支付记录至少区分普通消费/退款/转账/信用卡或贷款还款/充值提现/投资划转/他人代付/手续费/无法判断；无法判断不得按普通消费入账
+    scope: 长期规则
+    priority: 100
+    effective_date: 2026-12-28
+    confirmation_source: 工作流 v2.0 §8.4
+    confirmed_at: 2026-12-28
+    version: "1.0"
+    status: active
+
+  - rule_id: SHARED-002
+    rule_type: exclusion
+    name: 明确非支出情形
+    statement: 明确未支付、取消或支付失败的订单不计支出；他人代付且本人不承担不计本人支出；普通真实 0 元订单保留事项、支出为 0
+    scope: 长期规则
+    priority: 100
+    effective_date: 2026-12-28
+    confirmation_source: 工作流 v2.0 §8.4
+    confirmed_at: 2026-12-28
+    version: "1.0"
+    status: active
+
+  - rule_id: SHARED-003
+    rule_type: classification
+    name: 金额差额保留
+    statement: 消费订单金额与支付实付不同时，差额单独保存，不无证据解释为优惠或代金券
+    scope: 长期规则
+    priority: 100
+    effective_date: 2026-12-28
+    confirmation_source: 工作流 v2.0 §8.3
+    confirmed_at: 2026-12-28
+    version: "1.0"
+    status: active

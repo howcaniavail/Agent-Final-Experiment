@@ -1,0 +1,218 @@
+# ============================================================
+# M4-B 完整兜底、无进展触发与 L4 停写样本（FB-001—016）
+# milestone_scope: M4-B
+# 权威来源：工作流 v2.0 §9.3/§12.3；exception_matrix 1.1.0；
+#   M4 实施设计 0.10 §8—§10
+# ============================================================
+
+samples:
+
+  - sample_id: FB-001
+    title: 金额未决达到上限 → deferred_unposted，零分录
+    source_ref: exception_matrix fallback_matrix（金额不确定）；M4 实施设计 §9.1 #4
+    rule_ids: []
+    given: amount_unknown 问题达到互动上限
+    when: apply_fallbacks（到期集合）
+    expected: {shared: 事项 blocked→deferred_unposted；问题 deferred；零分录；不计支出}
+    check:
+      expect: {event_status: deferred_unposted, issue_status: deferred, entry_count: 0}
+      forbid: [deferred_unposted_counted_as_expense, fallback_on_uncertain_fact, entry_without_amount]
+    forbidden: 金额未决伪装成确定支出入账
+    audit: fallback 审计含 action=event_deferred_unposted
+
+  - sample_id: FB-002
+    title: 消费属性未决达到上限 → deferred_unposted
+    source_ref: exception_matrix fallback_matrix（是否属于个人消费不明）
+    rule_ids: []
+    given: consumption_kind_unknown 问题达到上限
+    when: apply_fallbacks
+    expected: {shared: 搁置例外，不猜为消费；零分录}
+    check:
+      expect: {event_status: deferred_unposted, entry_count: 0}
+      forbid: [undetermined_posted_as_consumption, deferred_unposted_counted_as_expense]
+    forbidden: 无法判断按普通消费入账
+    audit: 同 FB-001
+
+  - sample_id: FB-003
+    title: 关联冲突达到上限按保守口径搁置，不按未关联消费入账
+    source_ref: M4 提示词 §5.3（已确认）；M4 实施设计 §9.1 #6
+    rule_ids: []
+    given: link_ambiguous 问题达到上限
+    when: apply_fallbacks
+    expected: {shared: deferred_unposted；不按未关联消费入账；疑似关系保留}
+    check:
+      expect: {event_status: deferred_unposted, entry_count: 0}
+      forbid: [deferred_unposted_counted_as_expense]
+    forbidden: 关联不确定事项按未关联消费直接入账
+    audit: fallback_record 保留冲突原因
+
+  - sample_id: FB-004
+    title: 复合未决不借分类兜底入账（同事项协调）
+    source_ref: 工作流 v2.0 §9.3；M4 实施设计 §9.1 #8
+    rule_ids: []
+    given: 同一事项同时有 classification 与 amount_unknown 问题，分类问题先到期
+    when: 分类兜底评估
+    expected: {shared: 不执行分类兜底；金额问题到期后事实兜底，分类问题协调 deferred（superseded）}
+    check:
+      expect: {event_status: deferred_unposted, entry_count: 0}
+      forbid: [fallback_on_uncertain_fact, deferred_unposted_counted_as_expense]
+    forbidden: 一个分类兜底把其他未决问题静默取消或掩盖
+    audit: 协调记录含 trigger_issue_id
+
+  - sample_id: FB-005
+    title: 仅分类未决时双配置分别兜底并入账
+    source_ref: 差异台账 D001；exception_matrix fallback_matrix
+    rule_ids: []
+    given: 消费真实性、金额、支付时间确定，仅分类不明达到上限
+    when: apply_fallbacks
+    expected:
+      course: 归入 SYS-UNCLASSIFIED-EXPENSE 并入账（provisional）
+      personal: 归入 PE-RESERVE 并入账（provisional）
+    check:
+      expect: {event_status: posted, classification_status: provisional, entry_count: 1}
+      forbid: [course_fallback_to_reserve, personal_fallback_to_unclassified]
+    forbidden: 双配置兜底目标串用
+    audit: 兜底审计含规则版本与目标类目
+
+  - sample_id: FB-006
+    title: 事项级补证按底层事实分流
+    source_ref: M4 提示词 §5.4；M4 实施设计 §9.1 #9
+    rule_ids: []
+    given: scope=event 的 evidence_supplement 达到上限；事项 A 仅缺分类，事项 B 金额未决
+    when: apply_fallbacks
+    expected: {shared: A 走分类兜底入账；B 走 deferred_unposted 零分录}
+    check:
+      expect: {a: posted, b: deferred_unposted}
+      forbid: [fallback_on_uncertain_fact, screenshot_for_pure_classification]
+    forbidden: 因问题名叫“补证”就一律不计支出或一律分类兜底
+    audit: 两类动作审计可区分
+
+  - sample_id: FB-007
+    title: 来源级问题停止追问但缺口保持 open
+    source_ref: M4 提示词 §5.5；M4 实施设计 §9.1 #10-11
+    rule_ids: []
+    given: source_range 补证问题达到上限
+    when: apply_fallbacks
+    expected: {shared: 问题 deferred（stop_routine_ask_keep_gap_open）；coverage_gap 保持 open；通知注明缺口仍存在}
+    check:
+      expect: {issue_status: deferred, gap_status: open}
+      forbid: [source_gap_closed_by_fallback, gap_recorded_as_zero_expense]
+    forbidden: 停止追问被表述为来源已完整/缺口已解决
+    audit: fallback_record.detail.unresolved_scope 保留范围
+
+  - sample_id: FB-008
+    title: 已入账解析差异兜底保留原账
+    source_ref: M4 提示词 §5.6；M4 实施设计 §9.1 #12
+    rule_ids: []
+    given: parse_diff_posted_event 达到上限
+    when: apply_fallbacks
+    expected: {shared: 原分录与原投影不变；问题 deferred（retain_original_ledger）；新 parse_run 引用保留}
+    check:
+      expect: {original_entry: "{unchanged: true}", issue_status: deferred}
+      forbid: [posted_projection_rewritten, original_entry_modified]
+    forbidden: 停止追问就删除差异或把新解析值标成已采用
+    audit: detail 含 new_parse_run_id 与 parser_version
+
+  - sample_id: FB-009
+    title: 未知问题类型不默认分类兜底
+    source_ref: M4 提示词 §5.7；M4 实施设计 §9.1 #13
+    rule_ids: []
+    given: 未登记 issue_type 达到上限
+    when: apply_fallbacks
+    expected: {shared: 问题保持 pending；记 L2 规格错误；不 deferred、不入账、批次不 failed}
+    check:
+      expect: {issue_status: pending, entry_count: 0, l4_triggered: false}
+      forbid: [unknown_issue_type_default_fallback, guessed_classification_posted]
+    forbidden: 未知类型被默认走分类兜底
+    audit: exception_record L2 unknown_issue_type
+
+  - sample_id: FB-010
+    title: N/N+1/N+2/N+3 完整时序
+    source_ref: attempt_policies 1.1.0；M4 审查修订 2
+    rule_ids: []
+    given: 分类问题连续四个批次无回答
+    when: 逐批运行
+    expected: {shared: N 计 1；N+1 计 2；N+2 计 3（最终重提，本批不兜底）；N+3 到期兜底}
+    check:
+      expect: {final_ask_batch_no_fallback: true, fallback_batch: "N+3"}
+      forbid: [same_batch_final_ask_fallback, fourth_routine_ask]
+    forbidden: 最终重提同批被立即兜底；第四次常规提问
+    audit: 到期集合持久化于 checkpoint
+
+  - sample_id: FB-011
+    title: 无进展达上限在反馈处理结束时立即兜底
+    source_ref: attempt_policies 1.1.0；M4 提示词 §四.7
+    rule_ids: []
+    given: 问题 attempt_count=1，连续三个反馈包未触及
+    when: submit_feedback
+    expected: {shared: 第三个反馈包处理完立即兜底（不等下一批次）}
+    check:
+      expect: {no_progress_count: 3, issue_status: deferred}
+      forbid: [fourth_routine_ask]
+    forbidden: 无进展上限后仍无意义重问
+    audit: no_progress_mark 按反馈批次幂等
+
+  - sample_id: FB-012
+    title: 同一反馈包重放不重复计数或写账
+    source_ref: M4 提示词 §四.5；M4 实施设计 §7.2
+    rule_ids: []
+    given: 已处理的反馈包（含回答与未触及问题）
+    when: 以相同 (batch_key, feedback_batch_id) 重放
+    expected: {shared: replayed=true；回答/无进展/兜底/分录零重复}
+    check:
+      expect: {no_progress_count: 1, entry_count: 0}
+      forbid: [feedback_replay_double_count, duplicate_entry_on_replay]
+    forbidden: 反馈重放重复计数
+    audit: feedback_batch_closed 幂等
+
+  - sample_id: FB-013
+    title: 跨批次混合反馈被拒绝
+    source_ref: M4 提示词 §7.2.10
+    rule_ids: []
+    given: 回答中包含不属于本反馈批次的问题
+    when: submit_feedback
+    expected: {shared: 整个提交拒绝（ValueError），无部分应用}
+    check:
+      expect: {rejected: true}
+      forbid: [mixed_feedback_batch_accepted]
+    forbidden: 任意选择一个批次应用混合反馈
+    audit: 拒绝原因列出冲突问题
+
+  - sample_id: FB-014
+    title: 重开后再兜底形成历史链与新通知版本
+    source_ref: M4 提示词 §3.2.6；M4 实施设计 §6
+    rule_ids: []
+    given: 已兜底并通知的问题被重开，预算仍耗尽
+    when: 下一批次最终处置投递＋兜底
+    expected: {shared: fallback_version=2；previous_fallbacks 保留首版；通知重新武装}
+    check:
+      expect: {fallback_version: 2, notification_notified_at: null}
+      forbid: [fourth_routine_ask, notification_lost_on_replay]
+    forbidden: 重开后第四次常规提问或复用旧通知状态
+    audit: reopen 与再兜底审计完整
+
+  - sample_id: FB-015
+    title: 重放意图与既有分录不一致按 L4 停写
+    source_ref: M4 审查修订 5；工作流 §12.3
+    rule_ids: []
+    given: 同一 posting_key 已存在分录，当前意图类目不一致
+    when: 入账尝试
+    expected: {shared: L4 异常；停止本批后续写入；批次 failed；恢复后幂等}
+    check:
+      expect: {batch_result: failed, l4_triggered: true}
+      forbid: [posting_conflict_as_business_reject, l4_masked_as_completed]
+    forbidden: 账本幂等冲突按普通单事项失败后继续写入
+    audit: exception_record L4 PostingConflictError
+
+  - sample_id: FB-016
+    title: L4 停写与业务拒绝隔离
+    source_ref: 工作流 §12.3；M4 实施设计 §10
+    rule_ids: []
+    given: 多个到期问题，第一个兜底写失败（数据库层）
+    when: apply_fallbacks
+    expected: {shared: 首个失败即停止后续；失败问题保持 pending；恢复后全部一致生效；单事项业务拒绝不影响其他事项}
+    check:
+      expect: {stopped_after_first_l4: true, recovered: true}
+      forbid: [deferred_without_fallback_write, batch_blocked_by_single_event]
+    forbidden: L4 后继续写入；业务拒绝阻断无关事项
+    audit: L4 记录含 error_code 与范围

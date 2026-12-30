@@ -1,0 +1,216 @@
+# ============================================================
+# 异常等级与兜底矩阵 —— M0 规格基线
+# 版本：1.2.0  基线日期：2026-12-28  状态：frozen-baseline
+# 权威来源：
+#   - 工作流 v2.0 §12.3（异常等级）、§9.3（分类兜底矩阵）、
+#     §10.3（年结清算）、§10.4（年结金额证据）
+#   - 个人应用与课程实验逻辑差异.md D001
+# 变更历史：
+#   1.0.0  2026-12-28  M0 初始基线
+#   1.1.0  2026-12-29  M4：登记兜底实现映射（按问题类型×作用域）与
+#                      link_ambiguous 保守口径（不按未关联消费入账）；
+#                      不改变既有业务规则
+#   1.3.0  2026-12-30  M6A：登记图片解码、视觉补证、pair 人工处置与
+#                      local 证据父锚异常；不开放视觉直接写账路径
+#   1.2.0  2026-12-29  M5A：登记退款专用例外、完整意图重放 L4 与
+#                      posted 重分类追加路径；退款问题不走通用分类兜底
+# ============================================================
+
+version: "1.3.0"
+baseline_date: "2026-12-28"
+status: frozen-baseline
+
+# ------------------------------------------------------------
+# 异常等级（工作流 v2.0 §12.3）
+# ------------------------------------------------------------
+exception_levels:
+  L1: {name: 可自动恢复, impact: 不阻断业务, examples: [Cron漏跑, 单次网络超时], default_action: 自动补跑或退避}
+  L2: {name: 单事项异常, impact: 只阻断关联事项, examples: [分类不明, 单图识别失败], default_action: 其他事项继续}
+  L3: {name: 来源覆盖异常, impact: 阻断特定来源区间完整性, examples: [Cookie失效, 账单截断], default_action: 确定事项继续，缺口补证}
+  L4: {name: 账务完整性异常, impact: 暂停相关正式写入, examples: [数据库约束失败, 审计失败], default_action: 停止写入并恢复}
+  L5: {name: 安全异常, impact: 停止相关工具和数据处理, examples: [凭据泄露, 越权请求], default_action: 撤销权限，人工处理}
+record_requirement: 每个异常记录错误码、等级、范围、可重试性、阻断标记、尝试策略、最终动作和是否需要用户
+
+# ------------------------------------------------------------
+# 分类/互动兜底矩阵（工作流 v2.0 §9.3）
+# 达到互动上限后的最终处置；分类不明可兜底，事实不明不得伪装成确定支出
+# ------------------------------------------------------------
+fallback_matrix:
+  - unresolved: 仅分类不明，消费与金额确定
+    action:
+      course: 归入系统保留类目“待分类支出”
+      personal: 归入“备用金”，备注原问题编号、兜底原因和原商户信息
+    counted_as_expense: true
+    period_handling: 披露后可正常封存
+    marks: [classification_status=provisional, 保留原问题编号, 不再常规追问, 新证据可重开]
+  - unresolved: 仅未关联订单，支付已确认属于个人消费
+    action: 按“未关联消费”入账
+    counted_as_expense: true
+    period_handling: 可正常封存
+  - unresolved: 是否属于个人消费不明
+    action: 搁置例外，不猜为消费
+    counted_as_expense: false
+    period_handling: 例外封存，等待年结清算
+  - unresolved: 金额不确定
+    action: 常规阶段不确认入账
+    counted_as_expense: false
+    period_handling: 例外封存，等待年结清算
+  - unresolved: 重复关系不确定
+    action: 保留疑似项，不自动任选
+    counted_as_expense: 不确定部分不计
+    period_handling: 例外封存
+  - unresolved: 来源区间不完整
+    action: 确定部分入账，缺口登记为 coverage_gaps
+    counted_as_expense: 只计确定部分
+    period_handling: 例外封存
+fallback_common_constraints:
+  - 只有“分类不确定”可以走分类兜底；金额、消费属性或重复关系不确定不得借此伪装成确定支出
+  - 兜底后不再进入每周常规追问；用户提供新信息后可重新分类
+  - 已封存周期不原地改写，通过分类调整记录和 latest_analysis 视图反映
+  - 个人版显示“备用金”时内部保留 classification_status=provisional，避免与真实备用金划转混淆
+  - 个人版兜底到备用金不自动形成该商户永久归备用金的规则
+
+# ------------------------------------------------------------
+# 兜底实现映射（v1.1.0，M4-B；按问题类型×作用域，见 M4 实施设计 0.10 §9）
+# ------------------------------------------------------------
+implementation_mapping:
+  - issue_types: [classification, precedent_conflict]
+    scope: event
+    action: classification_fallback
+    precondition: 全事项复核仅剩分类未决（金额/属性/重复/关联均确定）
+    event_status: blocked→ready→posted（provisional）
+    entry: expense（course→SYS-UNCLASSIFIED-EXPENSE / personal→PE-RESERVE）
+  - issue_types: [consumption_kind_unknown, amount_unknown, duplicate_unresolved, link_ambiguous, transfer_nature]
+    scope: event
+    action: event_deferred_unposted
+    note: "link_ambiguous 已确认保守口径：不按未关联消费直接入账；同事项其余活跃问题协调 deferred（superseded_by_event_fact_fallback）"
+    event_status: blocked→deferred_unposted
+    entry: 无（不计入确定支出，等年结清算）
+  - issue_types: [evidence_supplement]
+    scope: event
+    action: 复核底层事项后分流 classification_fallback 或 event_deferred_unposted
+  - issue_types: [evidence_supplement（scope=source_range）, manual_query_required]
+    scope: source_range
+    action: stop_routine_ask_keep_gap_open
+    note: 停止常规追问；coverage_gap 保持 open（不得标 resolved）；不生成事项或分录；M5B 例外封存依据
+  - issue_types: [parse_diff_posted_event]
+    scope: event
+    action: retain_original_ledger
+    note: 原分录与原投影不变；保留新 parse_run 引用；本阶段不生成调整分录
+  - issue_types: [refund_unlinked]
+    scope: event
+    action: 保持 refund_unlinked，不生成分录、不冲减分类；迟到原消费 posted 后重跑确定性分配并复用原问题身份
+    event_status: blocked；成功关联后按退款类型转 posted
+    entry: 未关联时无；不得进入通用分类兜底或普通 awaiting_feedback
+  - issue_types: [refund_excess]
+    scope: event
+    action: 仅有效部分分配；超额保留 refund_excess，不自动记收入或负支出
+    event_status: 有效部分可为零；退款事实保持全额
+    entry: 仅有效分配分录；不得进入通用分类兜底
+  - issue_types: [classification, precedent_conflict]
+    scope: posted_event
+    action: reclass_adjustment
+    event_status: posted→posted（原分录不变）
+    entry: 金额 0、下一 adjustment_version、adjustment_of 原 expense v0；审计保存 old/new category 与 source_issue_id
+  - issue_types: [其他未登记类型]
+    scope: any
+    action: 规格错误（L2 spec_error_scope_blocked），不默认分类兜底；涉账务可信性时升级 L4
+
+# M5A 完整意图重放冲突：同 posting_key 或同退款分配身份的任一实质字段
+# 不同均为 L4；不得静默复用旧分录，也不得降级为单事项业务拒绝。
+m5a_replay_conflict:
+  level: L4
+  scope: 对应 event/refund allocation
+  fields: [event_id, entry_type, amount_minor, currency, accounting_period, origin_period, amount_status, category_id, recognition_basis, adjustment_version, adjustment_of]
+  action: 回滚当前分配或调整，记录 exception_record 与审计，停止本批后续正式写入，批次转 failed 并保留 posting 恢复检查点
+
+# ------------------------------------------------------------
+# 年结未决事项清算矩阵（工作流 v2.0 §10.3）
+# ------------------------------------------------------------
+annual_settlement_matrix:
+  - disposition: 确认入账
+    applies: 新证据解决问题
+    counted_in_annual_expense: true
+  - disposition: 暂记/暂估入账
+    applies: 有真实流出和最佳可得金额，仍无法进一步确认
+    counted_in_annual_expense: true
+    marks: [amount_status=estimated, recognition_basis=annual_settlement, 披露]
+  - disposition: 明确排除
+    applies: 已确定是非消费、他人支出或重复观察
+    counted_in_annual_expense: false
+  - disposition: 无法量化备忘
+    applies: 知道可能事项，但没有可用金额证据
+    counted_in_annual_expense: false
+    marks: [不计金额, 保留备忘]
+  - disposition: 覆盖缺口
+    applies: 整个来源区间缺失，无法知道具体事项
+    counted_in_annual_expense: false
+    marks: [不编造, 保留覆盖说明]
+annual_common_constraints:
+  - 月度例外封存只终止当月等待；年结时所有仍未入账的已知事项必须获得最终处置之一
+  - 年结只发起一次最终处置包；宽限结束按矩阵执行，不要求用户必须回忆起来
+  - 年结不得编造未知交易或金额（不变量 10）
+
+# ------------------------------------------------------------
+# 年结金额证据等级（工作流 v2.0 §10.4）
+# ------------------------------------------------------------
+annual_amount_evidence:
+  - evidence: 支付平台交易明细
+    supports: 确定金额
+    preconditions: 交易成功，金额、方向和身份可解析
+  - evidence: 支付账单截图
+    supports: 确定金额
+    preconditions: 清晰、字段完整、识别一致
+  - evidence: 猫超卡/购物金单品实扣
+    supports: 确定金额
+    preconditions: 实际扣减和商品关系明确
+  - evidence: 普通订单显示金额
+    supports: 暂估金额
+    preconditions: 无更高等级证据，且订单金额具有参考意义
+no_mechanical_estimation_when:
+  - 已取消、未支付或支付失败
+  - 猫超卡/购物金 0 元订单
+  - 已知存在其他支付渠道且实付关系不明
+  - 已全额退款
+  - 订单金额明显不是本人实际承担金额
+zero_amount_rule: 完全没有可用金额时只保留无法量化备忘，不虚构数字
+
+# ------------------------------------------------------------
+# M6A 视觉与本地证据异常（v1.3.0）
+# ------------------------------------------------------------
+m6a_exception_mapping:
+  - error_codes: [empty_file, unsupported_format, decode_failed, file_too_large, too_many_pixels, side_too_large, decompression_bomb]
+    level: L2
+    scope: 对应 visual_asset
+    retryable: 仅更换有效图片或输入后
+    blocking: 只阻断该图片候选
+    final_action: decode_status=failed；不得生成 pair 或声称 confirmed_not_duplicate，不进入普通周批事项
+  - error_codes: [same_input_rejected, attempt_limit_reached, material_input_unchanged, attempt_in_progress]
+    level: L2
+    scope: 对应 visual_asset
+    retryable: 只有第二次且输入实际变化时；第三次不可重试
+    blocking: 只阻断本次无意义 retry
+    final_action: BusinessReject；不新增 attempt、不调用提取器；两次有效终态后进入 needs_supplement 定向队列
+  - error_codes: [local_parent_missing, local_parent_inconsistent, canonical_evidence_repoint, local_meta_inconsistent]
+    level: L4
+    scope: 对应 local evidence/visual_asset 或 initialization batch
+    retryable: 修复持久化父意图与证据一致性后显式恢复
+    blocking: 阻断相关证据索引和视觉候选正式写入
+    final_action: 登记 exception_record/审计；不得仅凭自描述 meta 恢复，不得改指 canonical evidence
+  - error_codes: [pair_constraint_violation, pair_decision_conflict]
+    level: L4
+    scope: 对应 visual_pair
+    retryable: 仅修复完整性后
+    blocking: 阻断该 pair 处置
+    final_action: 保留原人工决定；算法/阈值重评只追加新 pair，绝不修改 economic_event.duplicate_status
+  - error_codes: [embedded_instruction]
+    level: L2
+    scope: 当前视觉候选
+    retryable: 不需要
+    blocking: 不执行文本中的工具/网络/shell/脚本请求
+    final_action: 文本仅作为不可信候选或警告保存；M6A 默认零 observation/event/ledger
+
+m6a_scope_constraints:
+  - M6A 不开放 promote、supplement-event、imports commit、规则激活或 initialization baseline 业务入口
+  - 候选不进入普通周批事项，不伪造分类问题，不推进平台 capture_cursor/validated_cursor
+  - SHA 完全重复只复用 visual_asset/canonical evidence；dHash 近似只写 visual_pair

@@ -1,0 +1,146 @@
+# 样本类别：来源内去重、跨源关联与差额（reconcile_m3）
+# milestone_scope: M3-B（本文件样本自 M3-B 起启用）
+# 对应：工作流 v2.0 §4.2、§8.2、§8.3；M3 实施设计 0.10 §7、§8
+category: reconcile_m3
+samples:
+
+  - sample_id: RECON-001
+    title: 同商户同时间同金额、平台交易号不同的两笔真实消费
+    source_ref: 工作流 v2.0 §4.2 / IDENTITY-001
+    rule_ids: []
+    given: 两条支付观察，商户、支付时间、金额完全相同，tx_id 不同
+    when: 来源内去重与事项生成
+    expected:
+      shared: 两个独立 EconomicEvent，各一条正式分录；duplicate_status=confirmed_not_duplicate
+    check:
+      expect:
+        event_count: 2
+        entry_count: 2
+      forbid: [real_duplicates_merged, fuzzy_match_auto_merge]
+    forbidden: 合并、丢弃或只入一笔
+    audit: 两笔平台交易号均可追溯
+
+  - sample_id: RECON-002
+    title: 平台交易身份精确关联
+    source_ref: M3 实施设计 §7.3 第 1 行
+    rule_ids: []
+    given: 支付含 merchant_order_no，账户作用域唯一，预扫描中该订单仅被本支付声明
+    when: 跨源关联
+    expected:
+      shared: 自动一对一关联，match_status=matched_high_confidence，一个事项关联两条观察
+    check:
+      expect:
+        event: {match_status: matched_high_confidence}
+        linked_observations: 2
+      forbid: []
+    forbidden: 不关联；关联到其它订单
+    audit: 关联依据（merchant_order_no＋账户作用域）留痕
+
+  - sample_id: RECON-003
+    title: 弱字段唯一候选不自动关联
+    source_ref: M3 实施设计 §7.3 第 2 行（确定性计算≠身份确定）
+    rule_ids: []
+    given: 支付无 merchant_order_no，仅商户/金额/时间窗与一笔订单一致
+    when: 跨源关联
+    expected:
+      shared: 只生成疑似候选审计，不关联；按未关联消费继续（门槛满足可入账）
+    check:
+      expect:
+        event: {match_status: unmatched}
+        suspected_candidate_audit: true
+      forbid: [fuzzy_match_auto_merge]
+    forbidden: 因弱字段唯一命中就自动关联
+    audit: 候选关系仅审计
+
+  - sample_id: RECON-004
+    title: 多候选／身份冲突只阻断相关事项
+    source_ref: M3 实施设计 §7.3 第 3a 行 / 工作流 v2.0 §8.3
+    rule_ids: []
+    given: 同一订单被两笔支付声明；另有一笔无冲突支付
+    when: 跨源关联
+    expected:
+      shared: 相关支付 match_status=ambiguous_blocked 并生成 link_ambiguous 问题；无冲突支付照常入账
+    check:
+      expect:
+        ambiguous_events_blocked: true
+        unrelated_posted: true
+      forbid: [batch_blocked_by_single_event, auto_pick_one_precedent]
+    forbidden: 由处理顺序决定谁关联成功；整批阻断
+    audit: 冲突双方与阻断范围留痕
+
+  - sample_id: RECON-005
+    title: 任意 link_key 不产生关联
+    source_ref: M3 实施设计 §7.3 第 5 行（link_key 生产语义退役）
+    rule_ids: []
+    given: 支付原始记录含 link_key，与某订单旧夹具 link_key 相同，但无 merchant_order_no
+    when: 跨源关联
+    expected:
+      shared: link_key 只进 raw_fields；不产生关联（match_status=unmatched）
+    check:
+      expect:
+        event: {match_status: unmatched}
+      forbid: [link_key_auto_link]
+    forbidden: 任何基于 link_key 的直通关联
+    audit: link_key 仅作为原始字段留存
+
+  - sample_id: RECON-006
+    title: 订单 100 元、支付 98 元的差额派生
+    source_ref: 工作流 v2.0 §8.3 / IDENTITY-004 / SHARED-003
+    rule_ids: [SHARED-003]
+    given: 订单显示 100.00 元、支付实付 98.00 元，精确关联
+    when: 入账与差额查询
+    expected:
+      shared: 正式分录 98.00 元；差额查询返回 2.00 元（difference=display-paid），不解释为优惠
+    check:
+      expect:
+        entry: {amount_minor: 9800}
+        discrepancy: {difference_minor: 200, status: computed}
+      forbid: [display_amount_posted, discrepancy_explained_as_discount]
+    forbidden: 按 100 入账；差额写 0 或解释为优惠
+    audit: 采用值、差额、证据引用、口径版本留痕
+
+  - sample_id: RECON-007
+    title: 无订单、金额未知、币种不一致时差额为未知
+    source_ref: M3 实施设计 §8
+    rule_ids: [SHARED-003]
+    given: 三种事项：未关联支付；关联订单但订单金额缺失；关联双方币种不一致
+    when: 差额查询
+    expected:
+      shared: 差额分别为 unknown_no_order / unknown_amount / currency_mismatch，difference_minor 一律 null，绝不写 0
+    check:
+      expect:
+        discrepancy_not_zero: true
+      forbid: [fabricated_amount]
+    forbidden: 未知差额写成 0；币种不一致强行计算
+    audit: 未知原因可查
+
+  - sample_id: RECON-008
+    title: 重复执行与重放不重复生成关联、事项或分录
+    source_ref: 工作流 v2.0 §10.1 / CONC-001
+    rule_ids: []
+    given: 同一批次重复执行、同证据重放
+    when: 关联与入账重放
+    expected:
+      shared: 关联关系、事项、分录数量均不变
+    check:
+      expect:
+        event_count: {unchanged: true}
+        entry_count: {unchanged: true}
+      forbid: [duplicate_entry_on_replay]
+    forbidden: 重放产生重复关联/事项/分录
+    audit: 复用留痕
+
+  - sample_id: RECON-009
+    title: 关联结果与处理顺序无关
+    source_ref: M3 实施设计 §7.2（两阶段预扫描）
+    rule_ids: []
+    given: 同一组支付观察（含冲突声明），以两种相反顺序进入处理
+    when: 跨源关联
+    expected:
+      shared: 两种顺序下事项数量、关联关系、match_status、分录完全一致；冲突相关支付全部进冲突路径
+    check:
+      expect:
+        order_independent: true
+      forbid: [auto_pick_one_precedent]
+    forbidden: 由 rowid 或插入顺序决定关联归属
+    audit: 预扫描决策留痕

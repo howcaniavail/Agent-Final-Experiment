@@ -1,0 +1,83 @@
+# 样本类别：双配置（dual_profile）
+# 对应：差异台账 D001—D003、工作流 v2.0 §14.1；同一笔样本分别运行两套配置，
+#   原始证据和经济事项身份必须一致
+category: dual_profile
+samples:
+
+  - sample_id: DUAL-001
+    title: 分类兜底目标不串用
+    source_ref: 差异台账 D001
+    rule_ids: [COURSE-015, PERSONAL-020]
+    given: 消费事实与金额确定、仅分类不明，互动达到上限
+    when: 分类兜底
+    expected:
+      course: 归入系统保留类目“待分类支出”，classification_status=provisional
+      personal: 归入“备用金”，备注原问题编号、兜底原因、原商户，classification_status=provisional
+    check:
+      expect:
+        course:  {entry: {category_id: SYS-UNCLASSIFIED-EXPENSE, amount_status: confirmed}}
+        personal: {entry: {category_id: PE-RESERVE, amount_status: confirmed}}
+        event: {classification_status: provisional}
+      forbid: [course_fallback_to_reserve, personal_fallback_to_unclassified, fallback_amount_differs]
+    forbidden: course 出现“备用金”兜底；personal 出现“待分类支出”；两套配置的兜底金额不一致
+    audit: profile 与规则版本随审计保存；测试报告注明配置档案
+
+  - sample_id: DUAL-002
+    title: 猫超卡/购物金 0 元订单双配置
+    source_ref: 差异台账 D002、工作流 v2.0 §8.4、§10.4
+    rule_ids: [COURSE-014, PERSONAL-013]
+    given: 场景 A：0 元订单且有单品实扣证据（实扣 45.50 元）；场景 B：0 元订单无实扣证据；场景 C：普通促销真实 0 元（无储值扣减）
+    when: 订单处理与入账
+    expected:
+      shared: A 两套配置一致：按单品实扣 45.50 元确定金额入账（stored_value_item_deduction 为确定金额证据），品类按商品明细；C 两套配置一致：支出为 0
+      course: B 不自行推算，生成补证问题，上限后按事实未决例外
+      personal: B 同 course 补证路径；A 不得记为 0 元
+    check:
+      expect:
+        scenario_A:
+          course:  {entry: {amount_minor: 4550, amount_status: confirmed, recognition_basis: stored_value_item_deduction}}
+          personal: {entry: {amount_minor: 4550, amount_status: confirmed, recognition_basis: stored_value_item_deduction}}
+        scenario_B:
+          shared:
+            issue: {type: 补证, status: deferred}
+            event: {status: deferred_unposted, amount_minor: null, amount_status: unknown}
+            entry_count: 0
+        scenario_C:
+          shared: {entry: {amount_minor: 0, amount_status: confirmed}}
+      forbid: [stored_value_order_as_real_zero, course_estimating_deduction, normal_zero_order_applying_stored_value_rule]
+    forbidden: 把有实扣证据的订单记为 0 元；course 推算储值扣减；C 套用储值规则；无证据时按显示金额或推算金额入账
+    audit: 订单金额、单品实扣、储值扣减、支付记录勾稽关系保存
+
+  - sample_id: DUAL-003
+    title: 跨月退款展示双配置
+    source_ref: 差异台账 D003
+    rule_ids: [COURSE-013, PERSONAL-017]
+    given: 一笔跨月退款（原消费周期已封存）
+    when: 报告生成
+    expected:
+      course: 退款调整视图
+      personal: “存钱金额区·退款栏目”
+    check:
+      expect:
+        shared: {underlying_entries_identical: true, original_entry: {unchanged: true}}
+      forbid: [display_rule_deletes_entry, profiles_diverge_in_ledger]
+    forbidden: 两套配置底层分录不同；展示规则物理删除原分录或证据
+    audit: 底层分录与退款分配一致，仅展示映射不同
+
+  - sample_id: DUAL-004
+    title: 个人特例不污染通用处理
+    source_ref: 工作流 v2.0 §2 不变量 12、§14.1
+    rule_ids: [PERSONAL-011, PERSONAL-015, PERSONAL-018]
+    given: 三笔个人特有规则场景：党费、余额宝收益 +0.01、微信个人姓名商户餐饮
+    when: 分别在两套配置下分类
+    expected:
+      course: 党费/余额宝场景按通用规则与集中提问处理，不命中 PERSONAL-011/015/018
+      personal: 党费→备用金；余额宝 ±0.02 内忽略；个人姓名商户→伙食费（必要时先问）
+    check:
+      expect:
+        personal: {rules_hit: [PERSONAL-011, PERSONAL-015, PERSONAL-018]}
+        course:  {rules_hit_absent: [PERSONAL-011, PERSONAL-015, PERSONAL-018]}
+        shared: {event_identity_consistent: true}
+      forbid: [personal_rule_in_shared_parser, course_hits_personal_rule, event_identity_differs_by_profile]
+    forbidden: 个人规则写进通用解析器；course 命中 personal 规则；同一证据在两配置下事项身份不一致
+    audit: 命中规则 ID 与 profile 记录

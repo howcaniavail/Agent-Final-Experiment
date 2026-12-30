@@ -1,0 +1,116 @@
+# M5B 周报、月报、月结与例外封存合成样本
+# 权威来源：M5 实施设计 §5、§8 M5B；不新增分类规则。
+category: report_m5
+samples:
+
+  - sample_id: REPORT-M5B-001
+    title: 周报最多三类且同额按类目稳定排序
+    source_ref: M5 实施设计 §5.1 周报区间与排序
+    rule_ids: []
+    given: 同一周四个支出类目各 50.00 元，本周之前和之后另有消费
+    when: build_weekly_report
+    expected:
+      shared: 只展示净额绝对值最大的三类；同额按 category_id 升序；本月累计按业务时间截至 week_end
+    check:
+      expect: {category_count: 3, stable_category_order: true, integer_minor: true}
+      forbid: [week_end_included, future_business_time_in_month_to_date]
+    forbidden: 使用当前入账时间替代业务时间；同额排序随数据库返回顺序变化
+    audit: 周报发生额、调整额与分录投影可用整数分勾稽
+
+  - sample_id: REPORT-M5B-002
+    title: 月报同周期与跨周期退款只冲减一次
+    source_ref: M5 实施设计 §5.1 统一底层投影
+    rule_ids: []
+    given: 原消费分别发生同周期退款和次月退款，并存在追加重分类
+    when: build_monthly_report
+    expected:
+      shared: 退款仅经 allocation 到 ledger_entry 的勾稽扣减；跨期调整注明原周期；latest_analysis 使用最新类目且净额不变
+    check:
+      expect: {refund_deducted_once: true, origin_period_disclosed: true, reclass_net_delta_minor: 0}
+      forbid: [independent_refund_offset_sum, independent_cross_period_sum]
+    forbidden: 对已勾稽 refund_offset 或 cross_period_adjustment 再独立累加
+    audit: 原消费、退款分配、唯一分录与报告调整额可逐项勾稽
+
+  - sample_id: REPORT-M5B-003
+    title: 原始快照不可变与最新分析追加修订
+    source_ref: M5 实施设计 §3 快照写入规则
+    rule_ids: []
+    given: 首次保存月报后发生重分类，再保存相同和变化的 latest_analysis
+    when: save_report_snapshot 与快照读取
+    expected:
+      shared: sealed_original 只读已存内容；latest_analysis 同内容复用、变化追加 revision；篡改哈希校验失败
+    check:
+      expect: {sealed_original_unchanged: true, same_content_reused: true, revisions: [1, 2]}
+      forbid: [overwrite_old_snapshot, rebuild_sealed_from_current_database]
+    forbidden: 覆盖旧 revision；用当前数据库状态重建 sealed_original
+    audit: 每个快照保留稳定内容哈希、配置、报告类型与 revision
+
+  - sample_id: REPORT-M5B-004
+    title: 月结七天边界与空冻结集重放
+    source_ref: M5 实施设计 §5.2 月结两阶段
+    rule_ids: []
+    given: 无活跃问题的周期在固定时间开始月结
+    when: begin、重放、到期前 finalize 与恰好到期 finalize
+    expected:
+      shared: 空 ID 集和包哈希也持久化；重放只读；到期前仅 preview；恰好到期进入终态并保存 revision 1
+    check:
+      expect: {grace_days: 7, replayed_read_only: true, early_status: closing, final_status: sealed}
+      forbid: [empty_checkpoint_recomputed, early_sealed]
+    forbidden: 空集合被当成未初始化；提前封存或伪造剩余天数
+    audit: close_started_at、deadline、pack_hash 与 closed_at 完整保留
+
+  - sample_id: REPORT-M5B-005
+    title: closing 新到事项不延期且不二包
+    source_ref: M5 实施设计 §5.2 closing 新到事项
+    rule_ids: []
+    given: begin 后新到一笔可确定消费和一笔分类未决消费
+    when: 到期 finalize
+    expected:
+      shared: 确定事项正常入账；未决事项 deferred_unposted 并例外封存；原冻结 ID 集、deadline 和 pack_hash 不变
+    check:
+      expect: {determined_status: posted, unresolved_status: deferred_unposted, second_pack_created: false}
+      forbid: [late_event_ignored, deadline_extended, frozen_ids_rewritten]
+    forbidden: 漏掉冻结后新到事项；生成第二个最终包或延长宽限
+    audit: 迟到事项处置与原检查点分别可追溯
+
+  - sample_id: REPORT-M5B-006
+    title: 未关联和超额退款进入明确退款例外
+    source_ref: M5 实施设计 §5.2 退款到期处置
+    rule_ids: []
+    given: 月结范围含未关联退款及累计超过原实付的退款
+    when: 到期 finalize
+    expected:
+      shared: 未关联事项 deferred_unposted；超额部分保留有效分配；两类问题 deferred 且不进入分类兜底
+    check:
+      expect: {refund_conserved: true, refund_exception_seal: true, classification_fallback_used: false}
+      forbid: [excess_posted_as_income, unlinked_auto_offset, original_category_replaced]
+    forbidden: 将超额退款计入收入；猜测原消费；用分类兜底改写原类目
+    audit: 退款事实、有效分配、超额、未分配额与退款问题可勾稽
+
+  - sample_id: REPORT-M5B-007
+    title: 开放覆盖缺口与未知金额只例外封存
+    source_ref: M5 实施设计 §5.2 覆盖状态与终态
+    rule_ids: []
+    given: 部分来源覆盖声明存在开放缺口，另有金额未知事项
+    when: 月报投影与到期 finalize
+    expected:
+      shared: coverage=partial；仅汇总已知金额；开放缺口和未量化事项进入例外摘要并 sealed_with_exceptions
+    check:
+      expect: {amount_scope: known_amounts_only, coverage_status: partial, complete_amount_claimed: false}
+      forbid: [unknown_amount_as_zero_fact, single_source_global_complete_claim]
+    forbidden: 把未知金额伪造成已知零元；从单一来源推断全局完整
+    audit: 覆盖声明、缺口 ID、未知金额事件 ID 与例外终态一致
+
+  - sample_id: REPORT-M5B-008
+    title: 最终提交崩溃恢复与并发单快照
+    source_ref: M5 实施设计 §5.2 并发与恢复
+    rule_ids: []
+    given: 冻结集合兜底已独立提交，最终快照写入后模拟崩溃；另有两连接同时 finalize
+    when: 崩溃重放与并发封存
+    expected:
+      shared: 快照和状态回滚但已提交兜底不重复；恢复沿用原检查点；并发只形成一个 sealed_original
+    check:
+      expect: {fallback_entries_duplicated: false, concurrent_snapshot_count: 1, terminal_replay_read_only: true}
+      forbid: [period_returned_to_closing_after_seal, duplicate_snapshot]
+    forbidden: 最终事务部分提交；并发生成两个原始快照；终态重放改写检查点
+    audit: BEGIN IMMEDIATE 锁内重读与条件更新保证快照、状态和审计一致

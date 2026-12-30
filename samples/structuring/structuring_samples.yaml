@@ -1,0 +1,134 @@
+# 样本类别：结构化与解析重放（structuring）
+# milestone_scope: M3-A（本文件样本自 M3-A 起启用）
+# 对应：工作流 v2.0 §7.4、§8.1；M3 实施设计 0.10 §4.1、§6
+category: structuring
+samples:
+
+  - sample_id: STRUCT-001
+    title: 原始证据成功生成标准观察
+    source_ref: M3 实施设计 §12 M3-A / 工作流 v2.0 §8.1
+    rule_ids: []
+    given: 模拟淘宝订单原始 JSON（一条完整订单记录）经证据落盘
+    when: 结构化（parse_evidence）
+    expected:
+      shared: 生成一条标准观察（identity_key、内容指纹、证据引用齐备），parse_run 状态 succeeded 且保存完整观察候选快照
+    check:
+      expect:
+        observation_count: 1
+        parse_run: {status: succeeded}
+        snapshot_complete: true
+      forbid: [silent_drop]
+    forbidden: 观察缺 identity_key 或证据引用；快照缺 normalized_fields/field_confidence/parse_warnings
+    audit: parse_run 完整快照可追溯至证据与原始位置
+
+  - sample_id: STRUCT-002
+    title: 缺失字段显式未知并产生警告
+    source_ref: 工作流 v2.0 §8.1（缺失字段保持未知）/ spec missing_field_policy
+    rule_ids: []
+    given: 原始记录缺商户、缺金额等非关键字段
+    when: 结构化
+    expected:
+      shared: 缺失字段显式 unknown/null，观察 parse_warnings 非空；字段级警告不使整批失败，但必须留痕
+    check:
+      expect:
+        missing_fields_unknown: true
+        warnings_recorded: true
+      forbid: [guessed_field_values]
+    forbidden: 按常识补造商户或金额；警告被静默丢弃
+    audit: 警告进入观察 parse_warnings 与 parse_run 快照
+
+  - sample_id: STRUCT-003
+    title: 解析失败、合法空区间、结构截断严格区分
+    source_ref: 工作流 v2.0 §7.4 / EXT-001 / EXT-002
+    rule_ids: []
+    given: 三份证据：JSON 损坏；declared_count=0 且 empty_declared=true；declared_count 与记录数不一致
+    when: 结构化与完整性判断
+    expected:
+      shared: 损坏 → failed_deterministic＋parse_failed 缺口；合法空 → succeeded 零观察；截断 → failed_deterministic＋truncated 缺口；三者互不混淆
+    check:
+      expect:
+        parse_failure_not_empty: true
+        empty_declared_succeeded: true
+        truncation_failed: true
+      forbid: [parse_failure_as_empty, failure_as_zero_expense]
+    forbidden: 解析失败被当成空区间；空区间被当成失败；截断被放行
+    audit: 三种结果的状态、缺口原因均可查
+
+  - sample_id: STRUCT-004
+    title: 同证据同 parser_version 重放复用解析运行
+    source_ref: M3 实施设计 §4.1（UNIQUE(evidence_id, parser_version)）
+    rule_ids: []
+    given: 一份已成功解析的证据，再次触发同版本解析
+    when: 解析重放
+    expected:
+      shared: 复用原 parse_run，不新增 parse_run/观察/事项；终态 result_payload 不被覆盖
+    check:
+      expect:
+        parse_run_count: 1
+        new_observations: 0
+      forbid: [duplicate_entry_on_replay]
+    forbidden: 重复解析产生重复观察或覆盖原快照
+    audit: 复用留痕
+
+  - sample_id: STRUCT-005
+    title: 新 parser_version 重放不调用适配器
+    source_ref: 工作流 v2.0 §12.4（原始回答保存后解析前崩溃，从本地证据重放）
+    rule_ids: []
+    given: 已保存证据与一个新解析器版本
+    when: 新版本解析重放
+    expected:
+      shared: 只读取本地证据，适配器调用计数不变；生成新 parse_run
+    check:
+      expect:
+        adapter_calls: {unchanged: true}
+        new_parse_run_created: true
+      forbid: [requery_after_answer_saved]
+    forbidden: 新版本解析触发重新采集或重新 ask
+    audit: 两个 parse_run 各自记录 parser_version
+
+  - sample_id: STRUCT-006
+    title: 响应格式变化但稳定平台 ID 相同
+    source_ref: 工作流 v2.0 §4.2 / IDENTITY-003
+    rule_ids: []
+    given: 同一笔支付的两份原始证据（列名/顺序变化，response_hash 不同），平台交易号相同
+    when: 跨格式解析重放
+    expected:
+      shared: 同一 identity_key → 同一观察，不生成新观察/事项；两份证据与两个 parse_run 均可追溯
+    check:
+      expect:
+        observation_count: 1
+        evidence_count: 2
+      forbid: [response_hash_as_identity, new_event_from_format_change]
+    forbidden: 因格式或哈希不同新建观察或事项
+    audit: 两个 parse_run 的完整快照可逐字段对照
+
+  - sample_id: STRUCT-007
+    title: 无稳定 ID 的相同弱字段记录不被静默合并
+    source_ref: M3 实施设计 §6.1 / 工作流 v2.0 §4.2
+    rule_ids: []
+    given: 两条无平台记录 ID、商户金额时间完全相同的记录（不同证据或不同原始位置）
+    when: 来源内去重
+    expected:
+      shared: 保留两条独立观察及各自原始位置；不得写入 confirmed_not_duplicate
+    check:
+      expect:
+        observation_count: 2
+      forbid: [real_duplicates_merged, fuzzy_match_auto_merge]
+    forbidden: 合并为一条观察；编造平台 ID；按弱字段判重
+    audit: 两条观察各自保留 evidence_ref 与 raw_location
+
+  - sample_id: STRUCT-008
+    title: 已入账事项不被解析重放原地改写
+    source_ref: M3 实施设计 §6.3 / 不变量 11
+    rule_ids: []
+    given: 观察已关联 posted 事项；新 parser_version 解析出不同字段值
+    when: 新版本解析重放
+    expected:
+      shared: 观察投影不变；新解析完整快照保存在新 parse_run；生成 parse_diff_posted_event 问题并审计
+    check:
+      expect:
+        observation_projection: {unchanged: true}
+        issue_created: {type: parse_diff_posted_event}
+      forbid: [posted_projection_rewritten, original_entry_modified]
+    forbidden: 原地修改已入账事项的观察；静默丢弃差异
+    audit: 旧值、新快照引用、证据与 parser_version 全部留痕

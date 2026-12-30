@@ -1,0 +1,71 @@
+# 样本类别：并发（concurrency）
+# 对应：工作流 v2.0 §12.1、§12.2
+category: concurrency
+samples:
+
+  - sample_id: CONC-001
+    title: Cron 重复触发
+    source_ref: 工作流 v2.0 §12.1
+    rule_ids: []
+    given: 同一计划时刻的 weekly 触发被 Cron 投递两次
+    when: 批次创建
+    expected:
+      shared: 确定性批次键相同，第二次触发返回原批次，不创建新批次、不重复采集、不重复入账
+    check:
+      expect:
+        batch_count: 1
+        second_trigger_reuses_batch: true
+        duplicate_entry_on_replay: false
+      forbid: [random_batch_key, duplicate_entry_on_replay]
+    forbidden: 随机批次键；重复生成经济事项或分录
+    audit: 两次触发与同一 batch_key 的对应记录
+
+  - sample_id: CONC-002
+    title: 周月同日合并
+    source_ref: 工作流 v2.0 §11.2、§12.1
+    rule_ids: []
+    given: 某月 1 日恰逢周六，weekly 与 monthly_close 同日触发
+    when: 调度合并
+    expected:
+      shared: 合并采集与支付查询（每支付账户一次合并查询）；新月记录按业务时间拆分，新月数据进新月暂存区，旧月进入收尾
+    check:
+      expect:
+        merged_payment_queries_per_account: 1
+        new_month_records_in_staging: true
+        old_period_records_split_by_business_time: true
+      forbid: [double_query_same_account_same_batch, new_month_mixed_into_old_period]
+    forbidden: 同一支付账户同批次发起两次查询；新月记录混入旧月周期
+    audit: 合并组、批次键、拆分依据记录
+
+  - sample_id: CONC-003
+    title: 手动重放与自动批次重合
+    source_ref: 工作流 v2.0 §12.1
+    rule_ids: []
+    given: 自动周批次已存在，用户手动触发同一周期的 manual_replay
+    when: 重放处理
+    expected:
+      shared: 手动重放进入原批次，不额外采集；按已保存证据重放处理
+    check:
+      expect:
+        replay_enters_original_batch: true
+        extra_collection_issued: false
+      forbid: [parallel_new_batch, concurrent_collection_same_account]
+    forbidden: 创建并行新批次；绕过来源锁并发采集同一账户
+    audit: 触发类型与复用关系记录
+
+  - sample_id: CONC-004
+    title: 来源锁与周期封存锁
+    source_ref: 工作流 v2.0 §12.2
+    rule_ids: []
+    given: 同一支付账户两个采集任务、同一周期两个封存任务同时尝试启动
+    when: 并发控制
+    expected:
+      shared: 同一支付账户采集单线程；同一周期封存互斥；不同平台和不同事项可以并行
+    check:
+      expect:
+        source_lock_exclusive: true
+        period_seal_lock_exclusive: true
+        cross_platform_parallel_allowed: true
+      forbid: [concurrent_collection_same_account, concurrent_seal_same_period]
+    forbidden: 同账户并发采集；同周期并发封存
+    audit: 锁获取/等待/释放记录

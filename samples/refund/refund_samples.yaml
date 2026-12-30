@@ -1,0 +1,130 @@
+# 样本类别：退款（refund）
+# 对应：工作流 v2.0 §10.2、差异台账 D003
+category: refund
+samples:
+
+  - sample_id: REFUND-001
+    title: 同月全额退款
+    source_ref: 工作流 v2.0 §10.2 同周期
+    rule_ids: []
+    given: 同月内消费 200.00 元后全额退款 200.00 元
+    when: 退款分配与月报
+    expected:
+      shared: 原消费分录不可变保留；退款形成独立事项与抵减分录；退款分配关系建立；报告展示净支出 0
+      course: 退款调整视图展示净结果
+      personal: 双行冲销净结果展示（report_mapping，不物理删行）
+    check:
+      expect:
+        original_entry: {unchanged: true}
+        refund_event_created: true
+        allocation: {allocated_amount_minor: 20000}
+        report_net_expense_minor: 0
+      forbid: [entry_physically_deleted, refund_double_counted]
+    forbidden: 物理删除原消费或退款记录；净额化后再次扣减
+    audit: 原消费、退款、分配三者可勾稽
+
+  - sample_id: REFUND-002
+    title: 同月部分退款与多次退款
+    source_ref: 工作流 v2.0 §10.2
+    rule_ids: []
+    given: 消费 300.00 元，先退 50.00 元，再退 30.00 元
+    when: 多次退款分配
+    expected:
+      shared: 两笔退款逐笔保留、累计分配 80.00 元；报告展示剩余净额 220.00 元
+    check:
+      expect:
+        allocations_minor: [5000, 3000]
+        report_net_expense_minor: 22000
+      forbid: [refunds_merged, refund_double_counted]
+    forbidden: 合并两笔退款为一笔；重复冲减同一退款
+    audit: 每次退款分配金额与累计一致
+
+  - sample_id: REFUND-003
+    title: 跨月退款（双配置展示差异）
+    source_ref: 工作流 v2.0 §10.2 跨周期 / 差异台账 D003
+    rule_ids: [COURSE-013, PERSONAL-017]
+    given: 2026-10 月消费（10 月已封存），2026-11 月收到退款
+    when: 跨周期退款处理
+    expected:
+      shared: 不回改 10 月原消费分录和封存报告；在 11 月形成跨期调整；年度汇总从底层分录与退款分配生成
+      course: 11 月报告中以退款调整视图呈现
+      personal: 进入“存钱金额区·退款栏目”
+    check:
+      expect:
+        original_entry: {unchanged: true}
+        sealed_report_2026_10: {unchanged: true}
+        adjustment_entry: {entry_type: cross_period_adjustment, origin_period: "2026-10"}
+      forbid: [rewrite_sealed_report, refund_double_counted]
+    forbidden: 改写 10 月 sealed_original；同一退款在多月报告重复冲减
+    audit: 调整分录标注原周期与原事项
+
+  - sample_id: REFUND-004
+    title: 跨年退款
+    source_ref: 工作流 v2.0 §11.3
+    rule_ids: []
+    given: 2026 年消费，2027 年收到对应退款
+    when: 年度汇总
+    expected:
+      shared: 2026 年分类净支出 = 2026 原消费 − 2026 年内收到且对应 2026 消费的退款；该笔 2027 年退款单列为跨年度调整，不回改 2026 正式报告
+    check:
+      expect:
+        year_2026_report: {unchanged: true}
+        adjustment: {type: cross_period_adjustment, accounting_period: "2027"}
+        refund_offset_in_2026_net: false
+      forbid: [cross_year_refund_rewrites_prior_report, refund_double_counted]
+    forbidden: 把 2027 年退款冲减 2026 年正式年报
+    audit: 跨年度调整与原消费勾稽
+
+  - sample_id: REFUND-005
+    title: 未关联退款
+    source_ref: 工作流 v2.0 §10.2 异常边界
+    rule_ids: []
+    given: 一笔退款找不到原消费事项
+    when: 退款分配
+    expected:
+      shared: 记录为未关联退款，进入明确异常路径；不自动冲减任何分类
+    check:
+      expect:
+        refund: {matched: false}
+        exception_path_entered: true
+        auto_offset: false
+      forbid: [guessed_original_consumption, silent_drop]
+    forbidden: 猜测原消费并冲减；静默丢弃
+    audit: 未关联原因与后续补录勾稽（原消费后补录时通过退款分配索引重新勾稽）
+
+  - sample_id: REFUND-006
+    title: 累计退款超过原实付
+    source_ref: 工作流 v2.0 §10.2 异常边界
+    rule_ids: []
+    given: 原实付 100.00 元，累计退款达 120.00 元
+    when: 退款分配校验
+    expected:
+      shared: 100.00 元正常抵减；超出 20.00 元单独确认，不自动入账为收入或负支出
+    check:
+      expect:
+        allocated_amount_minor: 10000
+        excess_amount_minor: 2000
+        excess_issue_created: true
+      forbid: [full_over_refund_offset, excess_ignored]
+    forbidden: 全额 120.00 直接冲减；忽略超额部分
+    audit: 超额部分形成独立问题与处置记录
+
+  - sample_id: REFUND-007
+    title: 保险理赔展示保留医疗原支出
+    source_ref: 差异台账 D003 / 个人版保险理赔展示映射
+    rule_ids: [PERSONAL-017]
+    given: 个人版医疗支出 80.00 元，后续收到明确标记为保险理赔的 30.00 元退款
+    when: M5A 双配置展示映射
+    expected:
+      shared: 底层仍按退款分配和跨期调整保存，原医疗事项与原分录不变
+      course: 跨期退款调整视图展示
+      personal: 退款进入“存钱金额区·退款栏目”，医疗行保留原支出说明
+    check:
+      expect:
+        refund_type: insurance_claim
+        original_medical_expense_minor: 8000
+        original_entry_preserved: true
+        personal_display: 存钱金额区·退款栏目
+      forbid: [rewrite_medical_original, refund_double_counted]
+    forbidden: 删除或改写医疗原支出；把展示映射当成另一笔底层退款
+    audit: 退款观察明确类型、原医疗事项、分配与调整分录可勾稽

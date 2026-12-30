@@ -1,0 +1,127 @@
+# 样本类别：来源覆盖合同与定向补证清单（coverage）
+# milestone_scope: M3-D（本文件样本自 M3-D 起启用）
+# 对应：工作流 v2.0 §6.2、§7.6；M3 实施设计 0.10 §10、§11
+category: coverage
+samples:
+
+  - sample_id: COV-001
+    title: 同平台两个账户不互相覆盖
+    source_ref: M3 实施设计 §10 / 工作流 v2.0 §6.2
+    rule_ids: []
+    given: 淘宝 acc-1 声明覆盖；同平台 acc-2 未声明
+    when: 覆盖合同查询
+    expected:
+      shared: acc-2 无有效合同；acc-1 的声明不覆盖 acc-2
+    check:
+      expect:
+        acc2_contract: null
+      forbid: [coverage_inferred_from_other_source]
+    forbidden: 以平台为粒度共享合同
+    audit: 合同按账户粒度留痕
+
+  - sample_id: COV-002
+    title: 支付宝与微信组合声明不写成单平台天然完整
+    source_ref: 工作流 v2.0 §6.2（支付组合覆盖全部支出）
+    rule_ids: []
+    given: 一次声明同时覆盖支付宝 acc-1 与微信 acc-1
+    when: 声明完整性汇总
+    expected:
+      shared: declaration_completeness 汇总两名成员与各自状态；不输出系统自证的“全部覆盖”结论
+    check:
+      expect:
+        declaration_members: 2
+        system_proof: false
+      forbid: [coverage_inferred_from_other_source]
+    forbidden: 单平台行被当作组合完整；系统自行证明支付方式全覆盖
+    audit: declaration_id 串联成员行
+
+  - sample_id: COV-003
+    title: 支付平台完整不被表述为所有支出来源完整
+    source_ref: 工作流 v2.0 §6.2（支付完整≠订单完整）/ 开发计划 M3 验收
+    rule_ids: []
+    given: 支付宝账户 declared_complete；淘宝订单来源无合同
+    when: 覆盖判断
+    expected:
+      shared: 淘宝来源仍无有效合同，不被推断为已覆盖
+    check:
+      expect:
+        order_source_contract: null
+      forbid: [coverage_inferred_from_other_source]
+    forbidden: 从支付完整推断消费平台订单完整
+    audit: 来源分别留痕
+
+  - sample_id: COV-004
+    title: 开放缺口生成准确日期区间的补证问题
+    source_ref: M3 实施设计 §11
+    rule_ids: []
+    given: 已声明来源存在 open 缺口 [12-15, 12-18)
+    when: 补证清单派生
+    expected:
+      shared: 生成 evidence_supplement 问题，含来源、账户、准确日期区间与缺口原因
+    check:
+      expect:
+        supplement: {range_start: "2026-12-15", range_end: "2026-12-18"}
+      forbid: [gap_recorded_as_zero_expense]
+    forbidden: 缺口当零支出；区间模糊化
+    audit: 缺口与问题关联留痕
+
+  - sample_id: COV-005
+    title: 同一活跃问题重复生成保持幂等
+    source_ref: M3 实施设计 §11
+    rule_ids: []
+    given: 同一缺口连续两次派生补证清单
+    when: 清单派生
+    expected:
+      shared: evidence_supplement 问题不重复创建
+    check:
+      expect:
+        supplement_issue_count: 1
+      forbid: []
+    forbidden: 重复生成请求
+    audit: 复用留痕
+
+  - sample_id: COV-006
+    title: 纯分类未知不自动产生截图请求
+    source_ref: M3 提示词 §3.6 / M3 实施设计 §11
+    rule_ids: []
+    given: 事项仅有分类问题（无证据缺失说明）
+    when: 补证清单派生
+    expected:
+      shared: 不产生 evidence_supplement；只有明确指出缺证据时才转换
+    check:
+      expect:
+        supplement_count: 0
+      forbid: [screenshot_for_pure_classification]
+    forbidden: 纯分类问题自动要求截图
+    audit: 转换需显式触发并留痕
+
+  - sample_id: COV-007
+    title: 补证问题不进入第五个互动分区
+    source_ref: M3 提示词 §3.6 / 工作流 v2.0 §9.1
+    rule_ids: []
+    given: 已生成各类补证请求
+    when: 互动包组织
+    expected:
+      shared: 补证请求复用 Issue 状态机，进入既有四分区；无第五固定分区
+    check:
+      expect:
+        issue_states_valid: true
+      forbid: [fifth_interaction_section, issue_in_two_sections]
+    forbidden: 新增独立补证状态机或第五分区
+    audit: 请求状态即 Issue 状态
+
+  - sample_id: COV-008
+    title: 来源异常只影响其覆盖范围
+    source_ref: 工作流 v2.0 §12.3 L3 / M3 提示词 M3-D
+    rule_ids: []
+    given: 淘宝采集认证失效（open 缺口）；支付宝正常采集
+    when: 批次执行与补证派生
+    expected:
+      shared: 支付宝事项照常入账；淘宝缺口生成定向补证；批次不以失败整体告终
+    check:
+      expect:
+        unrelated_posted: true
+        gap_supplement_created: true
+      forbid: [batch_blocked_by_single_event, batch_failed_by_source_exception]
+    forbidden: 来源异常阻断无关平台事项
+    audit: 影响范围留痕

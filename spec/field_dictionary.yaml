@@ -1,0 +1,701 @@
+# ============================================================
+# 字段字典（Field Dictionary）—— M0/M2/M3 规格基线
+# 版本：1.5.0  基线日期：2026-12-28  状态：frozen-baseline
+# 权威来源：
+#   - 周期性个人支出记账智能体：完整工作流逻辑-v2.0.md §4、§8.6
+#   - 周期性个人支出记账智能体：开发阶段与重点环节规划-v2.0.md §4
+#   - 个人应用与课程实验逻辑差异.md
+#   - 开发文档/M3-实施设计.md 0.10-draft（已批准）
+# 变更纪律：任何字段新增、含义变化、唯一约束变化必须升版本号，
+#   并提供迁移与回放方案（开发计划 v2.0 §12）。
+# 变更历史：
+#   1.0.0  2026-12-28  M0 初始基线
+#   1.1.0  2026-12-28  M2：新增 capture_record / external_query /
+#                      coverage_gap 对象；source_cursor 改为
+#                      (source_id, account_id) 账户粒度（迁移 0002_m2.sql）
+#   1.2.0  2026-12-29  M3-A：新增 parse_run 对象；observation 新增
+#                      identity_key 并经 0003 重建删除旧
+#                      UNIQUE(platform, account, platform_record_id)；
+#                      evidence.parser_version 语义澄清；
+#                      coverage_gap.reason 值域追加 parse_failed
+#                      M3-B：economic_event 登记差额为派生结果；
+#                      rule.scope 注释澄清（先例语义由
+#                      classification_precedent 承载，M3-C 建表）
+#                      M3-C：新增 classification_precedent 对象与
+#                      precedent_scope / precedent_status 枚举
+#                      M3-D：新增 source_coverage_contract 对象
+#                      （账户粒度＋声明组合＋版本）；source_coverage
+#                      标记 superseded（旧表不读、不写、不 DROP）
+#   1.3.0  2026-12-29  M4-A：登记逻辑 JSON 契约（无物理列）——
+#                      batch.checkpoint 增 target_period / as_of_at /
+#                      created_event_ids / fallback_due_issue_ids；
+#                      issue.fallback_record 增 action / fallback_version /
+#                      notification_notified_at / notification_batch_key /
+#                      notification_pack_hash / previous_fallbacks；
+#                      投递与通知审计 decision 逻辑字段；
+#                      pack_grace_status 派生枚举（不落库）
+#                      M4-B：issue 重开语义（deferred/resolved→open
+#                      不重置计数与期限）；feedback 幂等作用域
+#                      (batch_key, feedback_batch_id)；反馈审计动作
+#                      feedback_batch_closed / no_progress_mark
+#                      M4-C：awaiting_feedback 窄语义（非终态，不写
+#                      finished_at；本批相关判定=checkpoint.created_event_ids
+#                      中 blocked 且带活跃问题的事项）；closed≠已恢复，
+#                      重放 closed 反馈续做幂等恢复
+#                      M4-D：audit_record.actor 追加 agent_tool；独立审查
+#                      整改补 processing_before_event_ids 与崩溃恢复基线、
+#                      到期集合空集重放只读、异常 answered 保守重开、
+#                      终态反馈 L4 转 failed 且清 finished_at；全程无物理
+#                      Schema 变更
+#   1.4.0  2026-12-29  M5A：0004 纯追加 ledger_entry 分录投影字段、
+#                      refund_allocation.ledger_entry_id 与 report_snapshot；
+#                      登记退款守恒、完整意图重放和 posted 重分类契约
+#   1.5.0  2026-12-30  M6A/B/C：0005 七张纯追加表；实现视觉资产、
+#                      本地证据父锚、MD 暂存/重放/审核/提交、规则覆盖、
+#                      外部报告核对及初始化基线；R1—R3 整改不改变字段算法
+# ============================================================
+
+version: "1.5.0"
+baseline_date: "2026-12-28"
+status: frozen-baseline
+
+globals:
+  timezone: Asia/Shanghai
+  default_currency: CNY
+  interval_semantics: "查询区间一律左闭右开 [start_at, end_at)"
+  amount_storage: "金额以整数分（minor unit）存储与汇总，禁止二进制浮点直接汇总"
+  missing_field_policy: "缺失字段显式标记 unknown，不按常识补造订单号、优惠原因或商户含义"
+  evidence_first: "原始证据未安全保存时，不得推进相应采集游标，不得生成正式分录"
+
+# ------------------------------------------------------------
+# 枚举（状态机相关枚举的权威定义在 state_machines.yaml，此处仅引用）
+# ------------------------------------------------------------
+enums:
+  profile: [shared, course, personal]
+  record_type: [order, payment, refund, adjustment, screenshot_candidate, import_candidate]
+  event_type: [consumption, refund, adjustment]
+  consumption_kind:
+    values: [ordinary_consumption, refund, transfer, credit_card_or_loan_repayment,
+             top_up_withdrawal, investment_transfer, paid_by_other, fee, undetermined]
+    note: "对应工作流 v2.0 §8.4 消费属性区分；undetermined 不得伪装成 ordinary_consumption"
+  amount_status:
+    values: [confirmed, estimated, unknown]
+    note: "unknown=无可用金额证据（如无法量化备忘）；unknown 不进入金额汇总，不得生成确定金额分录，对应 amount_minor=null"
+  classification_status: [unclassified, confirmed, provisional]
+  duplicate_status: [unchecked, confirmed_not_duplicate, suspected_duplicate_candidate]
+  match_status: [unmatched, matched_high_confidence, ambiguous_blocked]
+  coverage_status: [declared_complete, partial, unknown]
+  parse_run_status:
+    values: [running, succeeded, failed_deterministic]
+    note: "running 可由进程恢复幂等重放；failed_deterministic 同版本永不重试；终态后 result_payload/error/finished_at 不得覆盖"
+  precedent_scope:
+    values: [single_event, scenario]
+    note: "动态先例只允许单笔/场景；长期规则属版本化规则注册表，无 long_term（v1.2.0）"
+  precedent_status: [active, retired]
+  pack_grace_status:
+    values: [not_in_monthly_close, in_grace, expired, unknown]
+    note: "v1.3.0 互动包宽限展示派生值，不落库：deadline 为 NULL → not_in_monthly_close；deadline 已设且 as_of_at 可用 → in_grace/expired；旧批次 as_of_at 不可恢复 → unknown（不得以当前时间伪装创建时间）"
+  entry_type: [expense, refund_offset, cross_period_adjustment,
+               annual_settlement_adjustment, reclass_adjustment]
+  recognition_basis:
+    values: [platform_detail, exported_bill, payment_screenshot, order_display,
+             stored_value_item_deduction, user_specified, annual_settlement]
+    note: "user_specified 必须显式标记，不伪装成平台原始值；annual_settlement 只能配 estimated"
+  report_version: [preview, sealed_original, latest_analysis]
+  exception_level: [L1, L2, L3, L4, L5]
+  trigger_type: [preflight, weekly, monthly_close, annual_close, manual_replay, recovery, initialization]
+  visual_decode_status: [pending, ready, failed]
+  visual_attempt_status: [running, succeeded, failed]
+  visual_review_status: [pending_review, needs_supplement, accepted, rejected, promoted, conflict]
+  visual_pair_status: [candidate, confirmed_distinct, confirmed_related]
+  import_commit_status: [uncommitted, committed, reused, conflict, identity_mapping_required]
+  imported_rule_status: [active, superseded]
+  initialization_baseline_status: [established, blocked]
+  issue_status_ref: "见 state_machines.yaml issue"
+  batch_status_ref: "见 state_machines.yaml batch"
+  query_status_ref: "见 state_machines.yaml external_query"
+  event_status_ref: "见 state_machines.yaml economic_event"
+  period_status_ref: "见 state_machines.yaml period"
+
+# ------------------------------------------------------------
+# 时间字段口径（工作流 v2.0 §4.4）
+# ------------------------------------------------------------
+time_fields:
+  ordered_at:        {meaning: 下单时间, note: "不得混作实际支付时间"}
+  paid_at:           {meaning: 实际支付时间, note: "普通消费原则上按 paid_at 归属账务周期"}
+  refunded_at:       {meaning: 实际退款时间, note: "退款按 refunded_at 形成事实"}
+  captured_at:       {meaning: 系统采集时间}
+  posted_at:         {meaning: 正式入账时间}
+  accounting_period: {meaning: 账务归属周期, format: "YYYY-MM（月度）/ YYYY（年度）"}
+
+# ------------------------------------------------------------
+# 金额字段口径（工作流 v2.0 §4.5）
+# ------------------------------------------------------------
+amount_fields:
+  display_amount_minor:        {meaning: 订单显示金额, certainty: "仅参考，不等于实付"}
+  paid_amount_minor:           {meaning: 实际支付金额, certainty: "正式支出依据之一"}
+  stored_value_deduction_minor: {meaning: 储值实扣金额（猫超卡/购物金）, certainty: "有证据时为确定金额"}
+  estimated_amount_minor:      {meaning: 暂估金额, certainty: "必须配 amount_status=estimated"}
+  unknown_amount:              {meaning: 无可用金额证据, representation: "amount_minor=null + amount_status=unknown，不虚构数字，不进入任何金额汇总"}
+  rule: "订单显示金额、实际支付金额、储值实扣金额、暂估金额不得共用同一个金额确定性状态"
+
+# ------------------------------------------------------------
+# 核心对象（工作流 v2.0 §4.3）
+# required=true 表示入库前必须具备；unknown 显式标记视为已具备
+# ------------------------------------------------------------
+objects:
+
+  evidence:
+    description: 原始证据，不可变保存
+    immutable: true
+    fields:
+      evidence_id:     {type: string, required: true, unique: true}
+      source_id:       {type: string, required: true}
+      source_type:     {type: string, required: true, note: "taobao_order / alipay_lingguang / screenshot / md_import 等"}
+      content_hash:    {type: string, required: true, note: "SHA-256；只用于完整性验证，不作为交易身份"}
+      file_ref:        {type: string, required: true, note: "证据目录内相对路径"}
+      captured_at:     {type: datetime, required: true}
+      parser_version:  {type: string, required: true, note: "证据初次采集时选择的解析版本；不代表唯一或最新解析版本，解析历史见 parse_run（v1.2.0）"}
+      supplement_reason: {type: string, required: false, note: "补证原因；自动采集可为空"}
+    forbidden: "不得保存明文 Cookie 或认证参数"
+
+  observation:
+    description: 来源观察，回答“这条来源记录是否已采集或解析过”
+    fields:
+      observation_id:   {type: string, required: true, unique: true}
+      record_type:      {type: enum(record_type), required: true}
+      platform:         {type: string, required: true}
+      account:          {type: string, required: true}
+      platform_record_id: {type: string, required: false, note: "平台稳定记录 ID，来源观察身份优先依据；缺失为 NULL（显式未知），不得补造"}
+      raw_location:     {type: string, required: false, note: "原始位置（页码/行号/导出偏移）"}
+      observation_fingerprint: {type: string, required: true, note: "内容指纹：解析后确定性字段组合哈希；身份由 identity_key 回答（v1.2.0 澄清）"}
+      raw_fields:       {type: map, required: true, note: "原始字段原样保存"}
+      normalized_fields: {type: map, required: true, note: "规范字段；缺失显式 unknown"}
+      field_confidence: {type: map, required: true}
+      evidence_ref:     {type: string, required: true}
+      parse_warnings:   {type: list, required: true, note: "警告必须进入完整性判断"}
+      identity_key:     {type: string, required: true, unique: true,
+                         note: "v1.2.0。有稳定 ID：sha256(platform|account|record_type|platform_record_id)；无稳定 ID：sha256(platform|account|record_type|evidence_ref|raw_location)。MD 导入有真实平台 ID 时沿用同一稳定 ID 算法；无平台 ID 时使用批准的 md_import 命名空间，对 canonical JSON {namespace,profile,document_id,record_key} 做 SHA-256。0003 重建后删除旧 UNIQUE(platform, account, platform_record_id)"}
+    identity_rule: "identity_key：稳定平台 ID 以平台+账户+记录类型为作用域；无稳定 ID 时同一证据同一原始位置重放复用，不同证据不合并；MD 的无平台 ID 记录仅在批准的 md_import 文档/记录命名空间内复用"
+
+  economic_event:
+    description: 经济事项，回答“是否代表现实中的同一笔消费、退款或调整”
+    fields:
+      event_id:         {type: string, required: true, unique: true}
+      event_type:       {type: enum(event_type), required: true}
+      business_time:    {type: datetime, required: true, note: "消费=paid_at；退款=refunded_at"}
+      amount_minor:     {type: integer, required: true, nullable: true,
+                         note: "amount_status=unknown 时为 null；其余情况必填整数分"}
+      currency:         {type: string, required: true, default: CNY}
+      amount_status:    {type: enum(amount_status), required: true,
+                         note: "unknown 时不进入金额汇总，不得生成确定金额分录"}
+      recognition_basis: {type: enum(recognition_basis), required: false, nullable: true,
+                         note: "amount_status=unknown（无金额证据）时为 null，不得伪造证据来源；其余情况必填"}
+      consumption_kind: {type: enum(consumption_kind), required: true}
+      linked_observations: {type: list, required: true, note: "同一事项可关联多个观察"}
+      match_status:     {type: enum(match_status), required: true}
+      personal_consumption_confirmed: {type: boolean, required: true}
+      paid_amount_confirmed:          {type: boolean, required: true}
+      duplicate_status: {type: enum(duplicate_status), required: true}
+      classification_status: {type: enum(classification_status), required: true}
+      category_id:      {type: string, required: false, note: "未分类时为空，不入账门槛"}
+      status:           {type: enum(event_status_ref), required: true}
+      origin_period:    {type: string, required: true, note: "原账务周期，年结与跨期调整必需"}
+    identity_rule: "平台交易身份优先，确定性字段和关联关系辅助；相同商户+时间+金额可以是两笔真实消费"
+    derived_not_stored:
+      amount_discrepancy: "订单显示金额与实付金额的差额为派生查询结果（reconcile.compute_amount_discrepancy，口径版本 m3-discrepancy-1.0），不是本对象存储字段；无关联订单或任一金额未知时为未知，绝不写 0；币种不一致不计算（v1.2.0）"
+
+  ledger_entry:
+    description: 正式分录，追加式，不可物理删除
+    immutable: true
+    fields:
+      entry_id:         {type: string, required: true, unique: true}
+      event_id:         {type: string, required: true}
+      entry_type:       {type: enum(entry_type), required: true}
+      amount_minor:     {type: integer, required: true}
+      currency:         {type: string, required: true}
+      accounting_period: {type: string, required: true}
+      posted_at:        {type: datetime, required: true}
+      amount_status:    {type: enum(amount_status), required: true,
+                         note: "分录仅允许 confirmed/estimated；amount_status=unknown 的事项不得生成分录"}
+      rule_version:     {type: string, required: true}
+      adjustment_version: {type: integer, required: true, default: 0,
+                         note: "原始分录=0；每次调整+1；同一调整重放必须幂等，不同调整版本不得互相覆盖"}
+      posting_key:      {type: string, required: true, unique: true,
+                         note: "posting_key = event_id + entry_type + accounting_period + adjustment_version，数据库唯一约束"}
+      adjustment_of:    {type: string, required: false,
+                         note: "调整分录（adjustment_version>=1）指向的原分录 entry_id；原始分录为空"}
+      origin_period:    {type: string, required: true, note: "v1.4.0。原经济周期；可与实际 accounting_period 不同，0004 仅从通过预检的对应事项回填"}
+      category_id:      {type: string, required: true, note: "v1.4.0。分录创建时的分类投影；重放沿用原分录值，不用事项当前分类覆盖"}
+      recognition_basis: {type: enum(recognition_basis), required: true, note: "v1.4.0。分录创建时的金额认定依据投影"}
+    posting_gate: "personal_consumption_confirmed && paid_amount_confirmed && duplicate_status=confirmed_not_duplicate"
+    replay_contract: "同一 posting_key 只有 event_id、entry_type、金额、币种、双周期、amount_status、category_id、recognition_basis、adjustment_of 与版本全部一致才复用；任何实质差异均为 L4"
+
+  refund_allocation:
+    description: 退款分配关系
+    fields:
+      allocation_id:    {type: string, required: true, unique: true}
+      refund_event_id:  {type: string, required: true}
+      original_event_id: {type: string, required: false, note: "未关联退款为空并进异常路径"}
+      allocated_amount_minor: {type: integer, required: true}
+      adjustment_type:  {type: string, required: true, note: "same_period_net / cross_period_adjustment；跨年也由双周期派生，不另设 cross_year_adjustment"}
+      note:             {type: string, required: false}
+      ledger_entry_id:  {type: string, required: false, note: "v1.4.0。有效分配的唯一分录勾稽；有效分配大于 0 时必填且金额相等，未关联或零分配时为空"}
+    invariants:
+      - 同一退款在任何报告中不得重复冲减，原消费分录不可变
+      - 退款事实金额=有效分配额+已登记超额额+已登记未关联／歧义未分配额
+      - 累计有效分配不得超过原实付；报告仅经 allocation→ledger_entry_id 扣减一次
+      - 同月未封存挂退款事项 refund_offset v0；跨期或原月封存挂原消费事项 cross_period_adjustment 下一版本
+
+  report_snapshot:
+    description: 周期报告快照（v1.4.0，0004 仅建表；M5A 不实现报告写入服务）
+    fields:
+      snapshot_id:   {type: string, required: true, unique: true}
+      period:        {type: string, required: true, note: "YYYY-MM / YYYY"}
+      profile:       {type: enum(profile), required: true}
+      report_kind:   {type: string, required: true, note: "monthly / annual；weekly 仅纯派生预览"}
+      version:       {type: enum(report_version), required: true}
+      revision:      {type: integer, required: true}
+      content_hash:  {type: string, required: true}
+      payload:       {type: map, required: true, note: "完整 JSON 快照"}
+      created_at:    {type: datetime, required: true}
+    invariants:
+      - UNIQUE(period, profile, report_kind, version, revision)
+      - sealed_original 首次写入后不得覆盖；latest_analysis 内容变化只能追加 revision
+
+  issue:
+    description: 问题，可关联证据、观察、事项、来源区间、批次或周期
+    fields:
+      issue_id:         {type: string, required: true, unique: true}
+      issue_type:       {type: string, required: true}
+      scope:            {type: string, required: true, note: "event / source_range / batch / period"}
+      status:           {type: enum(issue_status_ref), required: true}
+      blocking_flag:    {type: boolean, required: true, note: "默认只阻断自身范围"}
+      attempt_count:    {type: integer, required: true, default: 0}
+      no_progress_count: {type: integer, required: true, default: 0}
+      deadline:         {type: datetime, required: false}
+      origin_period:    {type: string, required: true}
+      version:          {type: integer, required: true, default: 1, note: "版本变化不得无限延长绝对期限；v1.3.0 重开语义：resolved/deferred 经新证据或用户主动 → open（version+1），attempt_count/no_progress_count/deadline 不重置，历史链保留在 fallback_record.previous_fallbacks；预算耗尽的重开问题经不计数最终处置投递后立即兜底，不产生第四次常规提问"}
+      evidence_refs:    {type: list, required: false}
+      resolution:       {type: map, required: false}
+      fallback_record:  {type: map, required: false, note: "兜底原因、采用值、规则版本；兜底写入失败不得进 deferred。v1.3.0 逻辑字段：reason / action（classification_fallback、event_deferred_unposted、stop_routine_ask_keep_gap_open、retain_original_ledger、superseded_by_event_fact_fallback）/ fallback_version（重开再兜底递增）/ detail / notification_notified_at / notification_batch_key / notification_pack_hash / previous_fallbacks（历史链）"}
+
+  batch:
+    description: "批次，重放相同触发复用原批次。v1.3.0 awaiting 语义：awaiting_feedback 为非终态等待，不写 finished_at；进入条件=全局无 ready_to_post＋持久化到期集合为空＋created_event_ids 中存在 blocked 且带 open/pending 用户待答问题的事项；异常 answered 残留保守重开为 open 后重问，不永久等待或直接完成；反馈经 submit_feedback 恢复一次（awaiting→processing，不重新采集）；反馈 closed 只表示内容已应用，重放时批次仍 awaiting 则续做幂等恢复。普通终态反馈不重开；反馈触发 L4 是异常恢复例外，批次转 failed、finished_at=NULL，可经 run_batch 恢复"
+    fields:
+      batch_key:        {type: string, required: true, unique: true,
+                         note: "确定性键=触发类型+计划时刻+目标周期+合并组"}
+      trigger_type:     {type: enum(trigger_type), required: true}
+      current_stage:    {type: enum(batch_status_ref), required: true}
+      checkpoint:       {type: map, required: true, note: "数据库提交后才更新检查点；均为逻辑 JSON 字段，无物理 Schema 变更。v1.3.0：target_period（分区依据，批次创建时持久化，重放只读）/ as_of_at（宽限计算基准，创建时持久化；旧批次可从创建审计恢复，不可恢复时显式 null，不用当前时间伪装）/ processing_before_event_ids（processing 前事项 ID 持久化基线）/ created_event_ids（本批相关事项判定依据；正常路径取 processing 前后差集，崩溃后相对 processing_before_event_ids 恢复）/ fallback_due_issue_ids（兜底到期集合，投递前确定并随投递事务持久化；键已存在时重放只读，空集同样视为已初始化，不按当前计数倒推）/ resume_stage（失败恢复阶段）/ l4（最近 L4 摘要）"}
+      platform_status:  {type: map, required: false}
+      result:           {type: string, required: false}
+      finished_at:      {type: datetime, required: false, note: "awaiting_feedback 保持 NULL；反馈 L4 转 failed 时必须清为 NULL，恢复完成后再写终态时间"}
+
+  period_ledger:
+    description: 周期账本
+    fields:
+      period:           {type: string, required: true}
+      status:           {type: enum(period_status_ref), required: true}
+      coverage_status:  {type: enum(coverage_status), required: true}
+      sealed_at:        {type: datetime, required: false}
+      report_versions:  {type: list, required: true, note: "preview / sealed_original / latest_analysis"}
+      exception_summary: {type: map, required: false}
+    invariants: ["封存后通过调整分录与新报告版本反映变化，不原地改写", "月度状态不被年度机械继承"]
+
+  source_coverage:
+    description: 来源覆盖合同（工作流 v2.0 §6.2）【v1.2.0 superseded：语义由 source_coverage_contract 承载；旧表原样保留为历史遗物，不读、不写、不 DROP】
+    superseded_by: source_coverage_contract
+    fields:
+      source_id:        {type: string, required: true, unique: true}
+      source_type:      {type: string, required: true}
+      account_owner:    {type: string, required: true}
+      payment_methods_covered: {type: list, required: true}
+      coverage_start:   {type: date, required: true}
+      coverage_status:  {type: enum(coverage_status), required: true}
+      known_limitations: {type: list, required: false}
+      confirmed_at:     {type: datetime, required: true}
+
+  source_cursor:
+    description: 双游标（按 source_id + account_id 账户粒度，v1.1.0）
+    fields:
+      source_id:        {type: string, required: true}
+      account_id:       {type: string, required: true}
+      capture_cursor:   {type: datetime, required: false, note: "原始数据保存位置；可越过已登记缺口，不得越过未登记缺口"}
+      validated_cursor: {type: datetime, required: false, note: "已连续完成校验的位置；不得越过 open/refilling 缺口"}
+      updated_at:       {type: datetime, required: true}
+    invariants:
+      - 先保存证据再推进游标
+      - 截断/失败响应证据已保存时可推进 capture_cursor，但必须同事务登记缺口
+      - validated_cursor 只沿连续校验通过区间推进
+
+  coverage_gap:
+    description: 覆盖缺口（v1.1.0，独立表，稳定身份）
+    fields:
+      gap_id:         {type: string, required: true, unique: true}
+      gap_key:        {type: string, required: true, unique: true,
+                       note: "sha256(source_id|account_id|range|reason)，重放不产生重复开放缺口"}
+      source_id:      {type: string, required: true}
+      account_id:     {type: string, required: true}
+      range_start:    {type: datetime, required: true}
+      range_end:      {type: datetime, required: true}
+      reason:         {type: string, required: true, note: "query_failed / truncated / anchor_not_found / auth_expired / boundary_unclear / parse_failed（v1.2.0 追加：解析确定性失败）"}
+      status:         {type: string, required: true, note: "open / refilling / resolved / declared_exception"}
+      supplement_history: {type: list, required: false, note: "补采补证历史，追加不重复"}
+      created_at:     {type: datetime, required: true}
+      resolved_at:    {type: datetime, required: false}
+
+  capture_record:
+    description: 采集记录（v1.1.0），回答“哪一批采集了哪个区间、证据何在、恢复到哪步”
+    fields:
+      capture_id:     {type: string, required: true, unique: true}
+      capture_key:    {type: string, required: true, unique: true,
+                       note: "sha256(batch_key|source_id|account_id|range|capture_purpose|attempt_no)"}
+      batch_key:      {type: string, required: true}
+      source_id:      {type: string, required: true}
+      account_id:     {type: string, required: true}
+      capture_purpose: {type: string, required: true, note: "scheduled / gap_refill / manual_replay / initialization"}
+      attempt_no:     {type: integer, required: true, default: 1,
+                       note: "同一尝试重试复用；新独立尝试必须显式 +1"}
+      requested_range_start: {type: datetime, required: true}
+      requested_range_end:   {type: datetime, required: true}
+      actual_range_start: {type: datetime, required: false}
+      actual_range_end:   {type: datetime, required: false}
+      capture_stage:  {type: string, required: true,
+                       note: "最后成功阶段：task_created/adapter_called/evidence_saved/capture_cursor_advanced/validation_done/validated_cursor_advanced/completed"}
+      capture_status: {type: string, required: true, note: "running / captured / partial / failed / completed"}
+      failed_at_stage: {type: string, required: false}
+      resume_stage:   {type: string, required: false}
+      failure_reason: {type: string, required: false}
+      validation_status: {type: string, required: true, note: "pending / passed / failed"}
+      evidence_id:    {type: string, required: false}
+      declared_count: {type: integer, required: false}
+      parsed_count:   {type: integer, required: false}
+      overlap_days:   {type: integer, required: true, default: 1, note: "默认 1 天，按来源可配置"}
+      parser_version: {type: string, required: true}
+      warnings:       {type: list, required: false}
+      created_at:     {type: datetime, required: true}
+      updated_at:     {type: datetime, required: true}
+      validated_at:   {type: datetime, required: false}
+
+  external_query:
+    description: 外部查询意图与状态（v1.1.0），非幂等外部调用不得盲目重发
+    fields:
+      local_uuid:     {type: string, required: true, unique: true}
+      capture_id:     {type: string, required: true, note: "支付查询必须归属采集记录"}
+      batch_key:      {type: string, required: true}
+      source_id:      {type: string, required: true}
+      account_id:     {type: string, required: true}
+      range_start:    {type: datetime, required: true}
+      range_end:      {type: datetime, required: true}
+      request_hash:   {type: string, required: true}
+      status:         {type: enum(query_status_ref), required: true}
+      query_id:       {type: string, required: false, note: "仅允许 NULL→值 一次写入，不得更换"}
+      get_answer_attempts: {type: integer, required: true, default: 0, note: "调用前持久化"}
+      first_submitted_at: {type: datetime, required: false}
+      last_attempt_at:    {type: datetime, required: false}
+      deadline:       {type: datetime, required: false}
+      last_error:     {type: string, required: false}
+      evidence_id:    {type: string, required: false}
+      version:        {type: integer, required: true, default: 0, note: "并发条件更新"}
+      created_at:     {type: datetime, required: true}
+      updated_at:     {type: datetime, required: true}
+    invariants:
+      - UNIQUE(batch_key, source_id, account_id)：每账户每批次最多一个合并查询意图
+      - 状态更新走 local_uuid+status+version 条件更新，影响行数为 0 按当前库内状态重估
+
+  source_coverage_contract:
+    description: 账户级来源覆盖合同（v1.2.0）。declaration_id 串联同一次用户声明的来源组合
+    fields:
+      declaration_id: {type: string, required: true, note: "同一次用户声明覆盖的来源组合标识"}
+      source_id:      {type: string, required: true}
+      account_id:     {type: string, required: true, note: "同一平台不同账户分别表达，互不覆盖"}
+      profile:        {type: enum(profile), required: true, note: "course/personal"}
+      version:        {type: integer, required: true, note: "更新=新版本行＋旧行 superseded_at，历史声明不静默覆盖"}
+      coverage_start: {type: date, required: true}
+      coverage_end:   {type: date, required: false, note: "声明生效结束；NULL=持续有效"}
+      source_type:    {type: string, required: true}
+      account_owner:  {type: string, required: true}
+      payment_methods_covered: {type: list, required: true}
+      coverage_status: {type: enum(coverage_status), required: true,
+                        note: "declared_complete 仅为用户在明确来源组合上的声明事实，不是系统自行证明的结论"}
+      known_limitations: {type: list, required: false}
+      confirmed_at:   {type: datetime, required: true}
+      superseded_at:  {type: datetime, required: false}
+    invariants:
+      - "PRIMARY KEY (source_id, account_id, profile, version)；每账户每 profile 最多一条有效合同（部分唯一索引）"
+      - "不得从某一个账户或支付平台完整推断所有支出来源完整；declaration_completeness 只汇总声明事实"
+      - "M3 不实现周期封存、报告或年度覆盖汇总"
+
+  parse_run:
+    description: 解析运行（v1.2.0）。同一证据同一解析器版本一次；result_payload 保存完整观察候选快照
+    fields:
+      parse_run_id:   {type: string, required: true, unique: true}
+      evidence_id:    {type: string, required: true}
+      capture_id:     {type: string, required: false}
+      parser_version: {type: string, required: true}
+      status:         {type: enum(parse_run_status), required: true}
+      result_payload: {type: map, required: false,
+                       note: "完整观察候选快照：raw_location/observation_id/identity_key/fingerprint/record_type/platform/account/platform_record_id/raw_fields/normalized_fields/field_confidence/parse_warnings；进入终态后不得覆盖"}
+      error:          {type: string, required: false}
+      created_at:     {type: datetime, required: true}
+      finished_at:    {type: datetime, required: false}
+    invariants:
+      - "UNIQUE(evidence_id, parser_version)：同证据同版本重放复用，不重复生成观察"
+      - "新 parser_version 只读取本地证据，不重新调用外部适配器，不重新 ask"
+      - "空结果（succeeded＋零观察＋empty_declared）与解析失败、结构截断严格区分"
+
+  classification_precedent:
+    description: 动态分类先例（v1.2.0）。由用户回答产生；长期规则属版本化注册表，不与本表竞争优先级
+    fields:
+      precedent_id:   {type: string, required: true, unique: true}
+      profile:        {type: enum(profile), required: true, note: "course/personal 严格隔离，匹配强制同 profile"}
+      scope:          {type: enum(precedent_scope), required: true}
+      event_id:       {type: string, required: false, note: "single_event 必填；scenario 必须为 NULL"}
+      context_json:   {type: map, required: false, note: "scenario 必填：结构化条件（platform/merchant/consumption_kind/product，仅已知字段）"}
+      context_fingerprint: {type: string, required: false, note: "scenario 必填：规范化上下文索引，不作为唯一业务语义"}
+      target_category_id: {type: string, required: true, note: "必须存在于对应 profile 的有效类目或系统保留类目，否则拒绝保存与使用"}
+      source_issue_id: {type: string, required: true}
+      source_answer_version: {type: integer, required: true}
+      confirmed_at:   {type: date, required: true}
+      effective_start: {type: date, required: true}
+      effective_end:  {type: date, required: false}
+      version:        {type: integer, required: true, default: 1}
+      status:         {type: enum(precedent_status), required: true}
+      hit_count:      {type: integer, required: true, default: 0}
+      created_at:     {type: datetime, required: true}
+      updated_at:     {type: datetime, required: true}
+    invariants:
+      - "single_event 恒优先于 scenario；多目标命中生成 precedent_conflict，不按最新/优先级/hit_count 任选"
+      - "同一 profile＋event_id 最多一条 active 单笔先例（部分唯一索引）；历史多条有效单笔先例进冲突路径"
+      - "冲突解决保留原先例行与版本；显式退役需审计，不静默覆盖"
+      - "未经用户确认的判断不得成为有效先例；一次回答不得自动泛化为长期规则"
+
+  visual_asset:
+    description: M6A 图片资产与两阶段本地证据父意图；asset_id 在 profile/source/account/content_hash 作用域确定性生成
+    fields:
+      asset_id: {type: string, required: true, unique: true}
+      profile: {type: enum(profile), required: true}
+      source_id: {type: string, required: true}
+      platform: {type: string, required: true}
+      account_id: {type: string, required: true}
+      canonical_evidence_id: {type: string, required: false, note: "先 NULL 建父意图，save_local 后仅可回填一次，不得改指"}
+      content_hash: {type: string, required: true, note: "原图 SHA-256；完全重复只复用资产和证据，不作交易身份"}
+      dhash: {type: string, required: false, note: "16 位十六进制 64 位 dHash；解码失败为 NULL，绝不表示不重复"}
+      algorithm_version: {type: string, required: true, note: "dhash64-1.0"}
+      decode_status: {type: enum(visual_decode_status), required: true}
+      error: {type: string, required: false}
+      created_at: {type: datetime, required: true}
+    invariants:
+      - UNIQUE(profile, source_id, account_id, content_hash)
+      - 完全重复零新增派生候选、观察、事项和分录；dHash 失败不得解释为 confirmed_not_duplicate
+
+  visual_attempt:
+    description: M6A 单图最多两次有效视觉提取；result_payload 只保存候选，不直接形成事项
+    fields:
+      attempt_id: {type: string, required: true, unique: true}
+      asset_id: {type: string, required: true}
+      attempt_no: {type: integer, required: true, note: "CHECK 1..2；running 恢复沿用原次数"}
+      execution_token: {type: string, required: false, note: "running 唯一执行权；结束更新与显式恢复均按 token 原子守卫"}
+      lease_until: {type: datetime, required: false, note: "执行租约截止时间；显式 recover 以 token CAS 接管"}
+      input_fingerprint: {type: string, required: true, note: "原图 hash＋裁剪/旋转/预处理＋识别区域＋提示/schema 版本"}
+      input_manifest: {type: map, required: true}
+      extractor_version: {type: string, required: true}
+      recognition_scope: {type: string, required: true}
+      status: {type: enum(visual_attempt_status), required: true}
+      result_payload: {type: map, required: false, note: "字段候选、逐字段置信度、警告、原始定位、提取器版本和识别区域"}
+      result_hash: {type: string, required: false}
+      review_status: {type: enum(visual_review_status), required: true}
+      committed_intent_hash: {type: string, required: false, note: "M6C 才允许写入；M6A 保持 NULL"}
+      commit_refs: {type: map, required: false, note: "M6C 才允许写入；M6A 保持 NULL"}
+      committed_at: {type: datetime, required: false}
+      error: {type: string, required: false}
+      created_at: {type: datetime, required: true}
+      finished_at: {type: datetime, required: false}
+    invariants:
+      - UNIQUE(asset_id, attempt_no) 与 UNIQUE(asset_id, input_fingerprint) 防并发突破
+      - 每个 asset 最多一条 accepted/promoted（部分唯一索引）
+      - 第二次必须输入实际变化；终态重放复用结果；第三次拒绝且不调用提取器
+
+  visual_pair:
+    description: M6A 技术近似图候选与独立人工处置；不承载业务重复结论
+    fields:
+      pair_id: {type: string, required: true, unique: true, note: "profile＋排序 asset 对＋算法版本＋阈值版本确定性生成"}
+      profile: {type: enum(profile), required: true}
+      left_asset_id: {type: string, required: true}
+      right_asset_id: {type: string, required: true}
+      algorithm_version: {type: string, required: true}
+      distance: {type: integer, required: true, note: "0..64 汉明距离；默认 <=8 仅生成 candidate"}
+      threshold_version: {type: string, required: true, note: "candidate-threshold-1.0"}
+      status: {type: enum(visual_pair_status), required: true}
+      decision_version: {type: integer, required: true, default: 0, note: "每次人工处置 +1；算法重评不覆盖"}
+      decision_reason: {type: string, required: false}
+      created_at: {type: datetime, required: true}
+      updated_at: {type: datetime, required: true}
+    invariants:
+      - CHECK(left_asset_id < right_asset_id)，禁止自配对
+      - UNIQUE(profile, left_asset_id, right_asset_id, algorithm_version, threshold_version)
+      - 算法或阈值变化只追加新评估 pair；pair 处置不得修改 economic_event.duplicate_status
+
+  import_document:
+    description: M6 历史 Markdown 文档登记与激活解析运行结构；M6B 已实现文档暂存与重放业务
+    fields:
+      document_id: {type: string, required: true, unique: true}
+      source_id: {type: string, required: true}
+      platform: {type: string, required: true}
+      account_id: {type: string, required: true}
+      profile: {type: enum(profile), required: true}
+      evidence_id: {type: string, required: true}
+      content_hash: {type: string, required: true}
+      source_name: {type: string, required: true}
+      document_type: {type: string, required: true, note: "transaction/rule/report/precedent/note/mixed/unknown"}
+      status: {type: string, required: true}
+      active_parse_run_id: {type: string, required: false}
+      init_batch_key: {type: string, required: false}
+      created_at: {type: datetime, required: true}
+      updated_at: {type: datetime, required: true}
+    invariants:
+      - UNIQUE(source_id, account_id, profile, content_hash)
+      - active_parse_run_id 只能指向同 evidence 且 succeeded 的 run（M6B 业务校验）
+
+  import_record:
+    description: M6 Markdown 行级暂存与跨解析器提交身份结构；M6B 已实现解析、审核与提交业务
+    fields:
+      record_id: {type: string, required: true, unique: true}
+      document_id: {type: string, required: true}
+      parse_run_id: {type: string, required: true}
+      record_key: {type: string, required: true, note: "sha256(line_start:line_end:raw_line_text)，不含 parser 理解字段或版本"}
+      record_kind: {type: string, required: true}
+      heading_path: {type: string, required: true}
+      line_start: {type: integer, required: true}
+      line_end: {type: integer, required: true}
+      raw_text: {type: string, required: true}
+      payload_json: {type: map, required: true}
+      payload_hash: {type: string, required: true}
+      parse_status: {type: string, required: true}
+      error_code: {type: string, required: false}
+      review_status: {type: string, required: true}
+      commit_status: {type: enum(import_commit_status), required: true}
+      committed_intent_hash: {type: string, required: false, note: "跨 parser 规范业务意图，不含 parse_run/parser 表示差异"}
+      committed_observation_id: {type: string, required: false}
+      committed_event_id: {type: string, required: false}
+      committed_at: {type: datetime, required: false}
+      commit_refs: {type: map, required: false, note: "canonical committed record/run/hash 与业务引用 provenance"}
+      reconciliation_status: {type: string, required: false}
+      reconciliation_json: {type: map, required: false}
+      created_at: {type: datetime, required: true}
+      updated_at: {type: datetime, required: true}
+    invariants:
+      - UNIQUE(parse_run_id, record_key)
+      - 同 document/record_key 仅一行 commit_status=committed（部分唯一索引）；其他复用投影只能 reused
+
+  imported_rule:
+    description: M6 显式确认的版本化导入规则覆盖结构；M6C 已实现激活与冻结清单重放业务
+    fields:
+      overlay_seq: {type: integer, required: true, unique: true}
+      rule_id: {type: string, required: true}
+      profile: {type: enum(profile), required: true}
+      source_record_id: {type: string, required: true}
+      rule_version: {type: string, required: true}
+      payload_json: {type: map, required: true}
+      payload_hash: {type: string, required: true}
+      supersedes_overlay_seq: {type: integer, required: false, note: "只能指向同 profile/rule_id 且更小 seq"}
+      status: {type: enum(imported_rule_status), required: true}
+      confirmed_by: {type: string, required: true}
+      confirmed_at: {type: datetime, required: true}
+    invariants:
+      - UNIQUE(profile, rule_id, rule_version)；同 profile/rule_id 最多一条 active
+      - supersede 保留旧 payload/hash/version；不支持覆盖基础 YAML 或无替代在线 retire
+
+  initialization_baseline:
+    description: M6 独立初始化基线结构；与平台 cursor 完全分离，M6C 已实现建立、冲突自动阻断与复核业务
+    fields:
+      baseline_id: {type: string, required: true, unique: true}
+      batch_key: {type: string, required: true, unique: true, note: "trigger_type=initialization 的通用 batch"}
+      profile: {type: enum(profile), required: true}
+      status: {type: enum(initialization_baseline_status), required: true}
+      schema_version: {type: string, required: true}
+      payload_json: {type: map, required: true}
+      payload_hash: {type: string, required: true}
+      verification_json: {type: map, required: true}
+      blocking_reason: {type: string, required: false}
+      created_at: {type: datetime, required: true}
+      updated_at: {type: datetime, required: true}
+    invariants:
+      - established 后原 payload/hash/verification 不覆盖；后续冲突只能追加阻断状态、原因和审计
+      - 不推进平台游标，不把未验证覆盖写成完整
+
+  rule:
+    description: 规则注册表条目（工作流 v2.0 §8.5）
+    fields:
+      rule_id:          {type: string, required: true, unique: true}
+      profile:          {type: enum(profile), required: true}
+      rule_type:        {type: string, required: true, note: "classification / exclusion / report_mapping / filter / interaction"}
+      platform_scope:   {type: list, required: false}
+      merchant_conditions: {type: list, required: false}
+      product_conditions:  {type: list, required: false}
+      remark_conditions:   {type: list, required: false}
+      target_category:  {type: string, required: false}
+      scope:            {type: string, required: true, note: "注册表长期规则的适用说明（v1.2.0 澄清）；单笔/场景先例语义由 classification_precedent 对象承载，不写入本对象"}
+      priority:         {type: integer, required: true}
+      effective_date:   {type: date, required: true}
+      expiry_date:      {type: date, required: false}
+      confirmation_source: {type: string, required: true}
+      confirmed_at:     {type: date, required: true}
+      version:          {type: string, required: true}
+      status:           {type: string, required: true, note: "active / draft / deprecated"}
+      hit_count:        {type: integer, required: true, default: 0}
+      legacy_aliases:   {type: list, required: false}
+
+  audit_record:
+    description: 审计记录，追加式
+    immutable: true
+    append_only: true
+    fields:
+      audit_id:     {type: string, required: true, unique: true}
+      batch_id:     {type: string, required: false}
+      event_id:     {type: string, required: false}
+      issue_id:     {type: string, required: false}
+      evidence_id:  {type: string, required: false}
+      actor:        {type: string, required: true, note: "workflow_engine / adapter / user / model；v1.3.0 追加 agent_tool（M4-D）"}
+      action:       {type: string, required: true}
+      rule_version: {type: string, required: false}
+      decision:     {type: map, required: false, note: "采用字段、原因、决策者。v1.3.0 逻辑约定：deliver_issue 的 decision 含 issue_version / section / pack_hash / final_ask，通知投递追加 fallback_version（投递幂等键 (batch_id, issue_id, issue_version)，通知幂等键 (batch_id, issue_id, fallback_version)）；answer_issue / no_progress_mark / feedback_batch_closed 的 decision 含 feedback_batch_id（反馈幂等作用域 (batch_key, feedback_batch_id)）"}
+      result:       {type: string, required: true}
+      timestamp:    {type: datetime, required: true}
+    forbidden: "普通日志与审计不复制完整账单或认证信息，只记证据ID、哈希和定位"
+
+# ------------------------------------------------------------
+# 字段级证据优先级（工作流 v2.0 §8.6）
+# ------------------------------------------------------------
+field_evidence_priority:
+  交易身份:     [平台稳定ID, 导出账单标识, 确定性字段, 模糊候选]
+  实际支付金额: [支付平台明细/导出, 支付截图, 订单显示金额, 自然语言摘要]
+  支付时间:     [支付平台明细, 支付截图, 订单时间]
+  商品与分类:   [用户规则, 有效先例, 订单商品明细, 商户名称推测]
+  退款金额与关系: [退款明细, 原支付及退款截图, 订单摘要]
+  是否本人消费: [用户明确说明, 账户和交易上下文, 模型推测]
+conflict_rule: "冲突时保留双方值；同等级证据仍有实质冲突时生成问题；OCR 只是提取方式，不是独立证据等级"
+
+# M5A 可执行契约（不含 M5B/M5C 报告、月结和年结服务）
+m5a_contracts:
+  refund_observation: "每条 refund 观察形成独立 refund 事项；refunded_at、refund_amount_minor、merchant_order_no 为规范字段，金额缺失保持 null+unknown"
+  deterministic_link: "只按商户订单号与账户作用域关联已 posted 原消费；商户、金额或时间相似不得自动关联"
+  same_period: "refund_offset 金额为正，挂退款事项，adjustment_version=0"
+  cross_period: "cross_period_adjustment 金额为正，挂原消费事项，accounting_period=实际退款期，origin_period=原消费期，版本为原事项下一版本"
+  excess: "只分配 min(退款额, 原实付剩余可抵减额)；refund_excess 保留超额，不自动记收入或负支出"
+  posted_reclass: "分类回答遇到 posted 事项时追加 amount=0 的 reclass_adjustment，事项保持 posted，审计保存 old/new category 与来源问题"
+  batch_order: "普通消费入账成功后重跑退款分配；退款问题不进入通用分类兜底，也不单独触发 awaiting_feedback"
+
+# M6A/B/C 已实现契约；兼容键名 m6a_contracts 保留。
+m6a_contracts:
+  local_evidence: "storage_kind=local；meta schema_version=1.0；screenshot 必须先有 visual_asset 父意图，字段全一致才可恢复；canonical evidence 只能 NULL→值一次"
+  local_md_parent: "md_import 的父锚为持久化 trigger_type=initialization batch；M6B 已实现 MD stage、证据绑定与解析暂存"
+  dhash: "EXIF transpose→RGB→灰度→9×8 LANCZOS 固定采样→逐行左像素>右像素，row-major 64 位；dhash64-1.0"
+  pair_threshold: "candidate-threshold-1.0，汉明距离 <=8 只生成 candidate pair"
+  vision_confidence: "vision-confidence-1.0，默认 0.85；缺失字段显式 unknown，低置信或关键缺失进入 needs_supplement"
+  input_fingerprint: "canonical JSON SHA-256：content_hash、crop/rotation/preprocess、recognition_regions/scope、prompt_version、schema_version 与显式局部输入"
+  visual_result_payload: "schema_version=visual-candidate-1.0；fields/field_confidence/warnings/locations/missing_fields/extractor_version/recognition_scope；不直接生成 observation/event/ledger"
+  md_staging_payload: "M6B 契约登记：payload_kind=markdown_staging_v1，含 schema_version/document_type/records/error_summary/input_content_hash"
+  imported_ruleset_manifest: "M6C 契约登记：基础 registry version＋显式 overlay_seq/rule_id/rule_version/payload_hash 列表＋整体 ruleset_hash；重放按冻结集合，不按当前 status 反推"
+  initialization_payload: "M6C 契约登记：cutover_date/history_range/cursors/coverage gaps/source declaration/rule manifest/imported/excluded/verified IDs/platform_cursor_untouched=true"

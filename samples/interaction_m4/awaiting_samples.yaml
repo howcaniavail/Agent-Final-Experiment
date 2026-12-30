@@ -1,0 +1,177 @@
+# ============================================================
+# M4-C 批次等待、反馈恢复与三结局样本（AWAIT-001—013）
+# milestone_scope: M4-C
+# 权威来源：工作流 v2.0 §5.1/§12.4；M4 提示词 §七；
+#   M4 实施设计 0.10 §11—§13
+# ============================================================
+
+samples:
+
+  - sample_id: AWAIT-001
+    title: 本批相关事项全部待反馈 → awaiting_feedback（非终态）
+    source_ref: M4 提示词 §7.1；M4 实施设计 §12.1
+    rule_ids: []
+    given: 本批新建事项全部 blocked 且带活跃问题，无 ready 事项，无到期兜底
+    when: run_batch
+    expected: {shared: 批次 awaiting_feedback；finished_at 为 NULL}
+    check:
+      expect: {batch_stage: awaiting_feedback, finished_at: null}
+      forbid: [awaiting_with_finished_at, batch_blocked_by_single_event]
+    forbidden: 等待被伪装成完成或失败
+    audit: batch awaiting 审计留痕
+
+  - sample_id: AWAIT-002
+    title: 有 ready 事项先入账，带遗留完成
+    source_ref: 工作流 v2.0 §5.1（批次状态不替代事项状态）
+    rule_ids: []
+    given: 同批既有可入账事项又有待答问题
+    when: run_batch
+    expected: {shared: 已确定事项先入账；completed_with_open_issues；不进入等待}
+    check:
+      expect: {batch_result: completed_with_open_issues, entry_count: 1}
+      forbid: [batch_blocked_by_single_event]
+    forbidden: 单个问题阻断已确定事项入账
+    audit: 入账与问题状态分别审计
+
+  - sample_id: AWAIT-003
+    title: 历史无关问题不阻断新批次
+    source_ref: M4 提示词 §7.1（本批相关问题强规则）
+    rule_ids: []
+    given: 批次 A 处于 awaiting（遗留问题）；新批次 B 事项全部确定
+    when: run_batch B
+    expected: {shared: B 正常完成；A 保持 awaiting}
+    check:
+      expect: {b_completed: true, a_awaiting: true}
+      forbid: [batch_blocked_by_single_event]
+    forbidden: 历史问题使无关批次等待
+    audit: 本批相关判定以 created_event_ids 为准
+
+  - sample_id: AWAIT-004
+    title: 回答未通过校验不提前完成
+    source_ref: 工作流 v2.0 §5.3（answered≠resolved）
+    rule_ids: []
+    given: 回答类目非法（校验失败重开）
+    when: answer_issue
+    expected: {shared: 问题回 open 新版本；事项保持 blocked}
+    check:
+      expect: {issue_status: open, event_status: blocked}
+      forbid: [answered_to_resolved_unvalidated]
+    forbidden: 未校验回答推进完成
+    audit: 校验失败重开留痕
+
+  - sample_id: AWAIT-005
+    title: 回答校验重算后恢复原批次一次
+    source_ref: M4 提示词 §7.2
+    rule_ids: []
+    given: awaiting 批次收到有效分类回答
+    when: submit_feedback
+    expected: {shared: 校验重算 → awaiting→processing 续跑 → completed 并入账}
+    check:
+      expect: {batch_stage: completed, entry_count: 1}
+      forbid: [pending_to_resolved_direct]
+    forbidden: 不校验直接完成
+    audit: 恢复路径 resumed_from=awaiting_feedback
+
+  - sample_id: AWAIT-006
+    title: 无关反馈只记无进展，批次再次等待
+    source_ref: 工作流 v2.0 §9.2（无进展）
+    rule_ids: []
+    given: 反馈包未触及该问题
+    when: submit_feedback（空回答）
+    expected: {shared: no_progress+1；批次仍为 awaiting（非终态）}
+    check:
+      expect: {no_progress_count: 1, batch_stage: awaiting_feedback}
+      forbid: [issue_premature_resolved, awaiting_with_finished_at]
+    forbidden: 无关回答推进解决或完成
+    audit: no_progress_mark 幂等
+
+  - sample_id: AWAIT-007
+    title: 多问题反馈包只恢复一次
+    source_ref: M4 提示词 §7.2.4
+    rule_ids: []
+    given: 一个反馈包回答两个 awaiting 问题
+    when: submit_feedback
+    expected: {shared: 批次只恢复一次；两事项均入账}
+    check:
+      expect: {entry_count: 2, single_resume: true}
+      forbid: [feedback_replay_double_count]
+    forbidden: 每个回答各触发一次恢复
+    audit: awaiting 进入次数为 1
+
+  - sample_id: AWAIT-008
+    title: closed 后、恢复前崩溃 → 重放续做幂等恢复
+    source_ref: M4 审查修订 3；M4 实施设计 §12.2
+    rule_ids: []
+    given: feedback_batch_closed 已提交，批次恢复前进程崩溃
+    when: 以相同 (batch_key, feedback_batch_id) 重放
+    expected: {shared: 回答/计数/兜底零重复；续做幂等恢复；批次完成}
+    check:
+      expect: {batch_stage: completed, entry_count: 1}
+      forbid: [permanent_awaiting_after_feedback_close, feedback_replay_double_count]
+    forbidden: 批次永久停留 awaiting
+    audit: closed 只表示内容已应用
+
+  - sample_id: AWAIT-009
+    title: 相同 feedback_batch_id 跨批次互不吞没
+    source_ref: M4 审查修订 3（幂等作用域批次化）
+    rule_ids: []
+    given: 两个批次使用相同 feedback_batch_id
+    when: 分别 submit_feedback
+    expected: {shared: 两次均生效（幂等作用域为 (batch_key, feedback_batch_id)）}
+    check:
+      expect: {both_applied: true}
+      forbid: [feedback_replay_double_count]
+    forbidden: 不同批次复用 ID 被误判重放
+    audit: 各批次独立 closed 审计
+
+  - sample_id: AWAIT-010
+    title: 终态批次反馈不重开、不改 finished_at
+    source_ref: M4 提示词 §7.2.6
+    rule_ids: []
+    given: completed_with_open_issues 批次收到遗留问题回答
+    when: submit_feedback
+    expected: {shared: 回答与重算生效；批次阶段与 finished_at 不变}
+    check:
+      expect: {batch_stage: completed_with_open_issues, finished_at: "{unchanged: true}"}
+      forbid: [rewrite_sealed_period]
+    forbidden: 终态批次被重新打开为运行中
+    audit: 效果落库由后续批次承接
+
+  - sample_id: AWAIT-011
+    title: 恢复过程 L4 → failed 而非 awaiting，可再恢复
+    source_ref: 工作流 §12.3；M4 提示词 §7.1（L4 不用等待掩盖）
+    rule_ids: []
+    given: 恢复入账时发生数据库层失败
+    when: submit_feedback 触发恢复
+    expected: {shared: 批次 failed（非 awaiting）；故障消除后幂等恢复完成}
+    check:
+      expect: {batch_stage: failed, recovered: true}
+      forbid: [l4_masked_as_completed, permanent_awaiting_after_feedback_close]
+    forbidden: L4 被转换成继续等待
+    audit: L4 与恢复检查点留痕
+
+  - sample_id: AWAIT-012
+    title: 反馈恢复不重新采集
+    source_ref: M4 提示词 §7.2.7；M4 实施设计 §13
+    rule_ids: []
+    given: M2 采集链路形成的 awaiting 批次
+    when: submit_feedback 触发恢复
+    expected: {shared: 适配器调用计数不变；无新 capture_record/evidence}
+    check:
+      expect: {adapter_call_count: "{unchanged: true}", capture_count: "{unchanged: true}"}
+      forbid: [requery_after_answer_saved, new_event_from_format_change]
+    forbidden: 恢复路径重新调用适配器或采集
+    audit: 恢复从 processing 开始
+
+  - sample_id: AWAIT-013
+    title: L4/L5 不被转换成 awaiting
+    source_ref: M4 提示词 §7.1（结果口径表）
+    rule_ids: []
+    given: 本批存在 L4 账务完整性异常
+    when: 批次评估
+    expected: {shared: failed，不进入 awaiting_feedback}
+    check:
+      expect: {batch_stage: failed}
+      forbid: [l4_masked_as_completed]
+    forbidden: 用等待反馈掩盖账务异常
+    audit: L4 记录与批次 failed 审计

@@ -1,0 +1,50 @@
+# 样本类别：时间（time）
+# 对应：工作流 v2.0 §4.4、§14.1
+category: time
+samples:
+
+  - sample_id: TIME-001
+    title: 月末边界归属
+    source_ref: 工作流 v2.0 §4.4
+    rule_ids: []
+    given: 订单 2026-01-31 23:58 下单，2026-02-01 00:03 支付成功
+    when: 账务周期归属
+    expected:
+      shared: 按 paid_at 归属 2026-02；区间 [2026-02-01, 2026-03-01) 左闭右开包含该笔
+    check:
+      expect:
+        event: {accounting_period: "2026-02", paid_at: "2026-02-01T00:03:00+08:00"}
+      forbid: [ordered_at_as_period, captured_at_as_paid_at]
+    forbidden: 按 ordered_at 归入 1 月；把采集时间当作支付时间
+    audit: ordered_at 与 paid_at 分别保存
+
+  - sample_id: TIME-002
+    title: 跨年交易
+    source_ref: 工作流 v2.0 §14.1
+    rule_ids: []
+    given: 2026-12-31 23:59 支付的消费
+    when: 年度归属
+    expected:
+      shared: 归属 2026 年度与 2026-12 月度
+    check:
+      expect:
+        event: {accounting_period: "2026-12", fiscal_year: 2026}
+      forbid: [cross_year_misassigned]
+    forbidden: 落入 2027 年度汇总
+    audit: accounting_period 与实际时间字段一致
+
+  - sample_id: TIME-003
+    title: 迟到记录与历史补录
+    source_ref: 工作流 v2.0 §14.1、§11.1
+    rule_ids: []
+    given: 一笔 2026-11 月已封存周期的迟到支付记录，在 2027-01 采集时被发现
+    when: 补录处理
+    expected:
+      shared: 不回改已封存周期与原封存报告；形成补录/调整分录，accounting_period 标注原周期；周报若进入前三注明原周期；latest_analysis 更新
+    check:
+      expect:
+        entry: {entry_type: cross_period_adjustment, origin_period: "2026-11"}
+        sealed_report_2026_11: {unchanged: true}
+      forbid: [rewrite_sealed_report, backfill_as_current_consumption]
+    forbidden: 原地修改 sealed_original；把补录伪装成当期新消费
+    audit: 补录原因、证据、原周期可追溯

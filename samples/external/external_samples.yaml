@@ -1,0 +1,88 @@
+# 样本类别：外部调用（external）
+# 对应：工作流 v2.0 §5.2、§7.4、§7.5、§12.3
+category: external
+samples:
+
+  - sample_id: EXT-001
+    title: 空区间与查询失败严格区分
+    source_ref: 工作流 v2.0 §7.4、§14.1
+    rule_ids: []
+    given: 场景 A：查询成功且明确返回该区间无记录；场景 B：查询超时/失败
+    when: 完整性判断
+    expected:
+      shared: A 可记该区间无交易并推进 validated_cursor；B 登记 coverage_gaps，validated_cursor 不推进，绝不解释为零支出
+    check:
+      expect:
+        case_A: {validated_cursor_advanced: true, zero_expense_recorded: true}
+        case_B: {coverage_gap_registered: true, validated_cursor_advanced: false, zero_expense_recorded: false}
+      forbid: [failure_as_zero_expense]
+    forbidden: 把失败/超时/无法解析当作零支出
+    audit: 区间、状态、警告解释均保存
+
+  - sample_id: EXT-002
+    title: 明细截断与笔数/合计不一致
+    source_ref: 工作流 v2.0 §7.4 自动核账最低条件
+    rule_ids: []
+    given: 灵光返回声明 15 笔，明细只有 14 行；或明细加总与来源合计不符
+    when: 结构化与完整性校验
+    expected:
+      shared: 校验失败，登记缺口，转截图补证或恢复流程；capture_cursor 可保留，validated_cursor 不推进
+    check:
+      expect:
+        validation_passed: false
+        coverage_gap_registered: true
+        validated_cursor_advanced: false
+      forbid: [inconsistent_details_posted, model_fills_missing_rows]
+    forbidden: 忽略不一致直接入账；用模型猜测补齐缺失行
+    audit: 不一致类型、区间、证据哈希记录
+
+  - sample_id: EXT-003
+    title: dispatched_unknown 只取原结果
+    source_ref: 工作流 v2.0 §5.2、§7.4
+    rule_ids: []
+    given: ask 提交后返回 dispatched_unknown
+    when: 取答策略
+    expected:
+      shared: 只继续用原 query_id 取答（最多 5 次且 24 小时内）；不重新 ask
+    check:
+      expect:
+        get_answer_attempts_max: 5
+        get_answer_deadline_hours: 24
+        new_ask_issued: false
+      forbid: [re_ask_on_dispatched_unknown]
+    forbidden: 重新提交新查询；超过上限继续轮询
+    audit: 取答次数、时间、最终动作记录
+
+  - sample_id: EXT-004
+    title: submission_unknown 恢复协议
+    source_ref: 工作流 v2.0 §5.2、§7.5、§12.4
+    rule_ids: []
+    given: 查询发出后、query_id 保存前进程崩溃
+    when: 崩溃恢复
+    expected:
+      shared: 进入 submission_unknown；优先通过本地 UUID 恢复原查询；不能恢复时转截图或人工一键查询；只有用户明确授权才发起新查询
+    check:
+      expect:
+        query: {status: submission_unknown}
+        recovery_first_step: local_uuid_lookup
+        new_ask_requires_user_authorization: true
+      forbid: [blind_re_ask, treated_as_prepared]
+    forbidden: 盲目重新 ask；静默当作未发送
+    audit: 本地 UUID、请求哈希、恢复路径记录
+
+  - sample_id: EXT-005
+    title: Cookie 失效的来源级隔离
+    source_ref: 工作流 v2.0 §7.3、§12.3
+    rule_ids: []
+    given: 淘宝采集时登录态失效；同批次支付宝渠道正常
+    when: 异常分级
+    expected:
+      shared: 判为 L3 来源覆盖异常；淘宝对应区间登记缺口并生成定向补证；支付宝确定事项继续处理入账
+    check:
+      expect:
+        exception: {level: L3}
+        taobao_gap_registered: true
+        alipay_events_continued: true
+      forbid: [batch_failed_by_source_exception, gap_recorded_as_zero_expense]
+    forbidden: 整批失败；把淘宝缺口记为零消费
+    audit: 异常等级、阻断范围、补证请求记录

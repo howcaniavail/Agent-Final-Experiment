@@ -1,0 +1,121 @@
+# ============================================================
+# 统一尝试策略（Attempt Policies）—— M0 规格基线
+# 版本：1.2.0  基线日期：2026-12-28  状态：frozen-baseline
+# 权威来源：
+#   - 开发计划 v2.0 §4.6（统一尝试策略对象与默认基线）
+#   - 工作流 v2.0 §9.2、§9.4、§15.1
+# 变更历史：
+#   1.0.0  2026-12-28  M0 初始基线
+#   1.1.0  2026-12-29  M4：澄清先到先触发、按反馈批次幂等计数、
+#                      最终重提时序（本批不兜底，下一计划批次兜底）
+#                      与预算耗尽问题重开的最终处置投递口径
+#                      （M4 实施设计 0.10 §8，用户批准）
+#   1.3.0  2026-12-30  M6A：视觉两次有效尝试的输入变化、崩溃恢复、
+#                      终态重放、并发唯一约束与定向补证契约
+#   1.2.0  2026-12-29  M5A：登记退款确定性重放与迟到原消费／新证据
+#                      重开策略，不改变既有用户提问次数与无进展上限
+# ============================================================
+
+version: "1.3.0"
+baseline_date: "2026-12-28"
+status: frozen-baseline
+
+# 所有可循环操作统一使用此策略对象（开发计划 v2.0 §4.6）
+strategy_schema:
+  max_attempts:       最大尝试次数
+  max_no_progress:    最大无进展次数
+  deadline:           绝对期限（问题版本变化不得无限延长此期限）
+  retry_on:           可重试异常类型；相同输入+相同错误+无新信息不得重试
+  backoff:            退避策略
+  fallback_action:    达到上限后的最终处置
+  requires_new_evidence: 重开是否需要新证据
+
+defaults:
+
+  user_question:
+    description: 同一用户问题（无新增信息时）
+    max_attempts: 3            # 第1次初次集中提问；第2次下一计划批次重提；第3次最终重提并说明兜底后果
+    max_no_progress: 3         # 用户回复但未触及该问题记为无进展
+    deadline: 月结最终宽限 7 天（default_monthly_grace）
+    retry_on: []               # 非技术重试，靠计划批次节奏
+    backoff: 按周批次节奏
+    fallback_action: 按问题类型执行兜底矩阵（exception_matrix.yaml fallback_matrix）
+    requires_new_evidence: true   # 已兜底问题须新证据或用户主动才重开
+    notes:
+      - 新证据或部分有效答案可形成问题新版本，但版本变化不得无限延长绝对期限
+      - 月结另有最终 7 天宽限期，不因尚未达到三次而无限等待
+      - 旧口径“当晚未复次日再问、同一事项只问一次”已废止（2026-12-28 确认以 v2.0 为准）
+      - v1.1.0 次数与无进展先到先触发兜底（attempt_count>=3 或 no_progress_count>=3）
+      - v1.1.0 无进展按反馈批次幂等计数：同一 (batch_key, feedback_batch_id) 重放不重复计数
+      - v1.1.0 第三次投递为最终重提；最终重提批次不执行兜底，下一计划批次仍无回答才兜底；兜底到期集合在批次投递开始前确定并持久化，崩溃恢复只读该集合，不按当前计数倒推
+      - v1.1.0 预算耗尽问题重开（deferred→open）不产生第四次常规提问：经不计数的最终处置投递完成 open→pending 后立即兜底，不得永久等待
+
+  refund_allocation:
+    description: M5A 退款确定性分配与重放
+    max_attempts: 不限固定次数（由本地批次或显式重放驱动；每次必须完整核对既有意图）
+    max_no_progress: 不适用（不消耗用户提问计数）
+    retry_on: [late_original_posted, new_link_evidence, recovered_l4_after_integrity_fix]
+    backoff: 下一本地批次或人工显式重放，不 tight-loop
+    fallback_action: 保留 refund_unlinked 或 refund_excess；不自动猜测关联、不把超额记为收入
+    requires_new_evidence: true（已终态问题仅迟到原消费或新证据可重开）
+    notes:
+      - 同一退款重放复用稳定 allocation、分录与问题身份，不重复增加累计退款或调整版本
+      - 迟到原消费 posted 后允许确定性重跑；沿用同一 refund_unlinked 问题并保留版本历史
+      - 完整意图冲突、数据库或审计失败为 L4，停止本批后续正式写入，不按普通业务拒绝跳过
+      - 不改变 user_question.max_attempts=3 与 max_no_progress=3
+
+  default_monthly_grace:
+    description: 月结最终宽限
+    deadline: 7 天
+    fallback_action: 正常封存或例外封存（sealed / sealed_with_exceptions）
+
+  lingguang_get_answer:
+    description: 原 query_id 取答
+    max_attempts: 5
+    deadline: 24 小时
+    retry_on: [timeout, transient_unavailable]
+    backoff: 指数退避
+    fallback_action: 截图补证或人工接管
+    requires_new_evidence: false
+    notes:
+      - 只取原 query_id 答案；dispatched_unknown 只继续取原结果
+      - 非幂等外部查询不得按技术重试次数重新 ask
+
+  vision_single_image:
+    description: 单张图片多模态识别（M6A 固定本地提取器，不调用真实模型）
+    max_attempts: 2            # 有效终态；running 崩溃恢复不增加次数
+    max_no_progress: 2         # 两次低置信/关键缺失/失败后定向补证，不进入普通周批分类提问
+    deadline: 不适用（由用户显式补证驱动，不自动 tight-loop）
+    retry_on: [low_confidence_with_new_input, critical_missing_with_new_input, running_crash_recovery]
+    backoff: 用户改变输入后显式 retry
+    fallback_action: needs_supplement 定向队列；请求更清晰原图、更精确裁剪或补充交易时间等
+    requires_new_evidence: true
+    confidence_version: vision-confidence-1.0
+    confidence_threshold: 0.85
+    notes:
+      - input_fingerprint 覆盖原图 hash、裁剪/旋转/预处理、识别区域、提示与提取 Schema 版本
+      - 第二次必须 fingerprint 不同，且 recognition_scope、裁剪参数或提示/识别范围至少一项实际变化
+      - 相同输入终态重放复用 result_payload，不调用提取器；新提取器版本不能绕过输入变化规则
+      - BEGIN IMMEDIATE＋UNIQUE(asset_id,attempt_no)＋UNIQUE(asset_id,input_fingerprint) 防并发第二/第三次突破
+      - running 崩溃恢复沿用原 attempt_no、input manifest 和 extractor_version；终态不覆盖
+      - 两次有效失败后第三次直接 BusinessReject，不创建记录、不调用提取器
+      - M6A 候选只写 visual_attempt；promote/supplement-event 属 M6C，不在本阶段开放
+
+  model_classification_suggestion:
+    description: 同一分类问题的模型建议
+    max_attempts: 1
+    fallback_action: 回到规则、先例和集中提问
+    requires_new_evidence: false
+
+  parse_same_response:
+    description: 同一原始响应的解析
+    max_attempts: 1            # 每个解析器版本一次
+    fallback_action: 保存异常，不重新采集
+    requires_new_evidence: false
+    notes:
+      - 解析器版本升级后可按新版本重放本地证据
+
+global_rules:
+  - 所有外部查询、模型调用、用户互动和恢复流程均有次数、期限和最终处置（不变量 7）
+  - 重试必须针对可重试异常，并可能改变结果；无新信息时不得无意义重试
+  - 参数可配置，修改后必须保存版本并用于后续审计（工作流 v2.0 §15.1）

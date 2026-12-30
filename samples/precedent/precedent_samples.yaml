@@ -1,0 +1,145 @@
+# 样本类别：动态分类先例（precedent）
+# milestone_scope: M3-C（本文件样本自 M3-C 起启用；CLASS-INT-002 同期正式启用）
+# 对应：工作流 v2.0 §8.5；M3 实施设计 0.10 §9
+category: precedent
+samples:
+
+  - sample_id: PREC-001
+    title: 只确认本笔时保存单笔先例，不形成长期规则
+    source_ref: 工作流 v2.0 §8.5 / shared.yaml generalization_rules
+    rule_ids: []
+    given: 规则未命中的分类问题，用户只确认本笔类目
+    when: 回答分类问题
+    expected:
+      shared: 保存 single_event 先例；注册表无新规则；无 scenario 先例
+    check:
+      expect:
+        precedent: {scope: single_event, status: active}
+        longterm_rule_created: false
+      forbid: [single_answer_generalized_to_rule, auto_longterm_rule_from_reopen]
+    forbidden: 一次回答泛化为长期规则或场景先例
+    audit: 先例保存含 profile、来源问题与回答版本
+
+  - sample_id: PREC-002
+    title: 用户明确场景可复用时保存并复用场景先例
+    source_ref: 工作流 v2.0 §8.5（相同上下文可以复用有效先例）
+    rule_ids: []
+    given: 用户以 scenario 适用范围回答；之后出现相同上下文新事项
+    when: 先例保存与匹配
+    expected:
+      shared: 新事项命中场景先例直接分类，hit_count 增加，不再提问
+    check:
+      expect:
+        classified_by_precedent: true
+        hit_count_incremented: true
+      forbid: []
+    forbidden: 相同上下文重复提问
+    audit: 命中先例 ID 与版本留痕
+
+  - sample_id: PREC-003
+    title: 单笔先例优先于场景先例
+    source_ref: M3 实施设计 §9.2
+    rule_ids: []
+    given: 同一事项同时存在有效单笔先例与命中的场景先例，目标不同
+    when: 先例匹配
+    expected:
+      shared: 采用单笔先例目标
+    check:
+      expect:
+        event: {category_source: single_event}
+      forbid: [auto_pick_one_precedent]
+    forbidden: 场景先例覆盖单笔先例
+    audit: 采用依据留痕
+
+  - sample_id: PREC-004
+    title: 多条同目标场景先例安全采用并全部记录
+    source_ref: M3 实施设计 §9.2
+    rule_ids: []
+    given: 两条有效场景先例命中同一事项且目标相同
+    when: 先例匹配
+    expected:
+      shared: 采用该目标；审计记录全部命中 precedent_id；hit_count 各 +1
+    check:
+      expect:
+        all_hits_recorded: true
+      forbid: [silent_overwrite_precedent]
+    forbidden: 只记录一条命中；任选其一
+    audit: 全部命中 ID 留痕
+
+  - sample_id: PREC-005
+    title: 多条不同目标先例不自动任选，生成冲突问题
+    source_ref: CLASS-INT-002 / M3 实施设计 §9.2
+    rule_ids: []
+    given: 两条有效场景先例上下文部分重叠、目标不同
+    when: 先例匹配
+    expected:
+      shared: 生成 precedent_conflict 问题，事项阻断；不按最新/优先级/hit_count 任选
+    check:
+      expect:
+        issue_created: {type: precedent_conflict}
+        auto_selected: false
+      forbid: [auto_pick_one_precedent, silent_overwrite_precedent]
+    forbidden: 静默任选一条先例
+    audit: 冲突双方与命中依据留痕
+
+  - sample_id: PREC-006
+    title: 冲突解决保留原先例与版本，不静默覆盖
+    source_ref: CLASS-INT-002 / M3 实施设计 §9.3
+    rule_ids: []
+    given: precedent_conflict 问题，用户裁定目标并选择场景复用
+    when: 冲突解决
+    expected:
+      shared: 保存新先例（版本递增）；被否决先例显式 retired 但行与版本保留；resolution 记录双方与裁定
+    check:
+      expect:
+        old_precedent_kept: true
+        retired_with_audit: true
+      forbid: [silent_overwrite_precedent]
+    forbidden: 物理删除或静默覆盖原先例
+    audit: 原先例版本、双方命中依据、最终裁定留痕
+
+  - sample_id: PREC-007
+    title: 双配置先例严格隔离
+    source_ref: 工作流 v2.0 §2 不变量 12 / M3 实施设计 §9.4
+    rule_ids: []
+    given: personal 配置保存的先例；course 配置下出现相同上下文事项
+    when: 先例匹配
+    expected:
+      shared: course 不命中 personal 先例（反之亦然），走集中提问
+    check:
+      expect:
+        cross_profile_hit: false
+      forbid: [precedent_cross_profile, course_hits_personal_rule]
+    forbidden: 跨 profile 命中先例
+    audit: profile 匹配约束留痕
+
+  - sample_id: PREC-008
+    title: 未经确认的判断不成为有效先例
+    source_ref: 工作流 v2.0 §8.5 / M3 提示词 §3.5
+    rule_ids: []
+    given: 系统侧的未确认分类线索（无用户回答）
+    when: 先例保存
+    expected:
+      shared: 不产生任何有效先例
+    check:
+      expect:
+        precedent_count: 0
+      forbid: [unconfirmed_judgment_as_precedent, model_guess_as_classification]
+    forbidden: 模型或系统猜测成为先例
+    audit: 无先例写入
+
+  - sample_id: PREC-009
+    title: 目标类目不在注册表时拒绝保存或使用
+    source_ref: PERSONAL-021 / M3 实施设计 §9.1
+    rule_ids: [PERSONAL-021]
+    given: 回答类目不存在于对应 profile 注册表；或既有先例目标类目已失效
+    when: 先例保存与使用
+    expected:
+      shared: 回答校验失败重开问题，不保存先例；失效目标先例不被采用
+    check:
+      expect:
+        precedent_count: 0
+        answer_result: reopened
+      forbid: [ad_hoc_category_created]
+    forbidden: 保存或使用指向非法类目的先例
+    audit: 拒绝原因留痕

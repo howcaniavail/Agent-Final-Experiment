@@ -1,0 +1,83 @@
+# 样本类别：崩溃恢复（crash）
+# 对应：工作流 v2.0 §12.4 关键崩溃窗口
+category: crash
+samples:
+
+  - sample_id: CRASH-001
+    title: 原始保存后、游标更新前崩溃
+    source_ref: 工作流 v2.0 §12.4、§7.2
+    rule_ids: []
+    given: 原始证据已写入证据目录并记录哈希，capture_cursor 尚未推进时进程被杀
+    when: 重启恢复
+    expected:
+      shared: 允许重叠采集，按观察身份去重；不产生重复观察/事项
+    check:
+      expect:
+        overlap_recapture_allowed: true
+        duplicate_observations_created: 0
+      forbid: [cursor_before_evidence, overlap_creates_new_events]
+    forbidden: 先推进游标再保存证据的实现顺序；重复采集产生重复事项
+    audit: 重叠区间与去重结果记录
+
+  - sample_id: CRASH-002
+    title: 外部查询发出后、查询 ID 保存前崩溃
+    source_ref: 工作流 v2.0 §12.4
+    rule_ids: []
+    given: ask 已发出，本地尚未保存 query_id 时崩溃
+    when: 重启恢复
+    expected:
+      shared: 查询状态 = submission_unknown，按 EXT-004 恢复协议处理
+    check:
+      expect:
+        query: {status: submission_unknown}
+      forbid: [blind_re_ask, treated_as_prepared]
+    forbidden: 当作 prepared 直接重发
+    audit: 本地 UUID 与请求哈希可用于恢复
+
+  - sample_id: CRASH-003
+    title: 原始回答保存后、解析前崩溃
+    source_ref: 工作流 v2.0 §12.4、§7.5
+    rule_ids: []
+    given: answered 状态，原始正文与哈希已保存，结构化未完成时崩溃
+    when: 重启恢复
+    expected:
+      shared: 从本地证据重放解析（同解析器版本），不重新查询
+    check:
+      expect:
+        replay_from_local_evidence: true
+        new_external_query_issued: false
+      forbid: [requery_after_answer_saved]
+    forbidden: 重新发起外部查询
+    audit: 重放使用的证据 ID 与解析器版本记录
+
+  - sample_id: CRASH-004
+    title: 正式分录提交后、批次状态更新前崩溃
+    source_ref: 工作流 v2.0 §12.4、§10.1
+    rule_ids: []
+    given: 分录事务已提交，批次 checkpoint 尚未更新时崩溃
+    when: 重启恢复
+    expected:
+      shared: 按 posting_key 查询已存在分录并复用结果；重放不产生重复分录
+    check:
+      expect:
+        posting_key_hit: true
+        replay_new_entries: 0
+      forbid: [duplicate_entry_on_replay, posting_key_check_skipped]
+    forbidden: 重新插入相同分录；跳过 posting_key 幂等检查
+    audit: posting_key 命中记录
+
+  - sample_id: CRASH-005
+    title: 兜底写入失败
+    source_ref: 工作流 v2.0 §12.4、§5.3
+    rule_ids: []
+    given: 兜底分录写入事务失败
+    when: 问题状态迁移
+    expected:
+      shared: 问题不进入 deferred，保持 pending，创建技术异常（L4）
+    check:
+      expect:
+        issue: {status: pending}
+        exception: {level: L4}
+      forbid: [deferred_without_fallback_write]
+    forbidden: 状态先行置 deferred
+    audit: 失败事务与异常关联

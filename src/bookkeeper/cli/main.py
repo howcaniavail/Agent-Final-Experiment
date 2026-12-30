@@ -1,0 +1,631 @@
+"""本地 CLI（M1）：初始化、注入、跑批次、互动、状态查询。
+
+用法示例（演示时始终显式指定独立 --db）：
+    python -m bookkeeper.cli.main init-db --db demo.db
+    python -m bookkeeper.cli.main inject obs.json --db demo.db
+    python -m bookkeeper.cli.main run-batch weekly-2026-W52 --profile course --db demo.db
+    python -m bookkeeper.cli.main issues list --db demo.db
+    python -m bookkeeper.cli.main issues answer <issue_id> --category PE-FOOD --db demo.db
+    python -m bookkeeper.cli.main status --db demo.db
+"""
+from __future__ import annotations
+
+import json
+import sqlite3
+from pathlib import Path
+
+import typer
+
+from bookkeeper.config import Profile, default_db_path
+from bookkeeper.domain.models import ObservationPayload
+from bookkeeper.services.batch import run_batch
+from bookkeeper.services.ingest import inject_observation, register_evidence
+from bookkeeper.services.interaction import (
+    answer_issue,
+    build_interaction_pack,
+    submit_feedback,
+)
+from bookkeeper.services.rules import load_registry
+from bookkeeper.storage import connect, migrate
+
+app = typer.Typer(help="周期性个人支出记账智能体 M1 内核 CLI")
+issues_app = typer.Typer(help="互动问题")
+refunds_app = typer.Typer(help="退款分配（M5A）")
+reports_app = typer.Typer(help="周报、月报、年报与快照（M5B／M5C）")
+periods_app = typer.Typer(help="月结、年结与例外封存（M5B／M5C）")
+vision_app = typer.Typer(help="本地视觉补证与显式提交（M6）")
+imports_app = typer.Typer(help="历史 Markdown 暂存、审核、提交与基线（M6）")
+app.add_typer(issues_app, name="issues")
+app.add_typer(refunds_app, name="refunds")
+app.add_typer(reports_app, name="reports")
+app.add_typer(periods_app, name="periods")
+app.add_typer(vision_app, name="vision")
+app.add_typer(imports_app, name="imports")
+
+
+def _conn(db: Path | None):
+    conn = connect(db or default_db_path())
+    migrate(conn)
+    return conn
+
+
+def _m6_conn(db: Path, *, readonly: bool = False):
+    if not readonly:
+        return _conn(db)
+    uri = db.expanduser().resolve().as_uri() + "?mode=ro"
+    conn = sqlite3.connect(uri, uri=True, isolation_level=None, timeout=10)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA busy_timeout = 10000")
+    conn.execute("PRAGMA foreign_keys = ON")
+    return conn
+
+
+def _m6_error(exc: Exception) -> None:
+    typer.echo(json.dumps(
+        {"status": "error", "error": str(exc)}, ensure_ascii=False))
+    raise typer.Exit(code=2)
+
+
+def _run_m6_command(db: Path, operation, *, readonly: bool = False) -> None:
+    from bookkeeper.services.posting import PostingConflictError
+    from bookkeeper.services.vision import BusinessReject
+
+    conn = None
+    try:
+        conn = _m6_conn(db, readonly=readonly)
+        result = operation(conn)
+    except (BusinessReject, PostingConflictError, ValueError,
+            sqlite3.Error, OSError) as exc:
+        _m6_error(exc)
+    finally:
+        if conn is not None:
+            conn.close()
+    typer.echo(json.dumps(result, ensure_ascii=False, indent=2))
+
+
+@app.command("init-db")
+def init_db(db: Path | None = typer.Option(None)) -> None:
+    conn = _conn(db)
+    applied = migrate(conn)
+    typer.echo(f"migrations applied: {applied or 'none (up to date)'}")
+
+
+@app.command("inject")
+def inject(payload: Path, db: Path | None = typer.Option(None)) -> None:
+    data = json.loads(payload.read_text(encoding="utf-8"))
+    conn = _conn(db)
+    evidence_id = register_evidence(
+        conn, source_id=data.get("source_id", "synthetic"),
+        source_type="synthetic",
+        content=json.dumps(data, ensure_ascii=False).encode(),
+        file_ref=str(payload),
+    )
+    obs_data = dict(data["observation"])
+    obs_data["evidence_ref"] = evidence_id
+    obs_payload = ObservationPayload(**obs_data)
+    observation_id, created = inject_observation(conn, obs_payload)
+    typer.echo(f"observation: {observation_id} created={created}")
+
+
+def _vision_manifest(path: Path | None) -> dict | None:
+    return json.loads(path.read_text(encoding="utf-8")) if path else None
+
+
+def _vision_reject(exc: Exception) -> None:
+    _m6_error(exc)
+
+
+@vision_app.command("ingest")
+def vision_ingest(
+    image: Path,
+    source_id: str = typer.Option(..., "--source-id"),
+    platform: str = typer.Option(...),
+    account_id: str = typer.Option(..., "--account-id"),
+    storage_period: str = typer.Option(..., "--storage-period"),
+    evidence_root: Path = typer.Option(..., "--evidence-root"),
+    input_manifest: Path | None = typer.Option(None, "--input-manifest"),
+    profile: Profile = typer.Option(Profile.COURSE),
+    db: Path = typer.Option(..., "--db"),
+) -> None:
+    """保存本地图片并产生候选；不会自动提交或写经济事项。"""
+    from bookkeeper.evidence.store import EvidenceStore
+    from bookkeeper.services.vision import BusinessReject, ingest_image
+
+    ext = image.suffix.lower().lstrip(".")
+    if ext == "jpeg":
+        ext = "jpg"
+    if ext not in {"png", "jpg"}:
+        raise typer.BadParameter("图片仅支持 PNG/JPEG")
+    def operation(conn):
+        return ingest_image(
+            conn, EvidenceStore(evidence_root), raw_bytes=image.read_bytes(),
+            source_id=source_id, platform=platform, account_id=account_id,
+            profile=profile.value, storage_period=storage_period, ext=ext,
+            input_manifest=_vision_manifest(input_manifest),
+        )
+
+    _run_m6_command(db, operation)
+
+
+@vision_app.command("retry")
+def vision_retry(
+    asset_id: str,
+    evidence_root: Path = typer.Option(..., "--evidence-root"),
+    input_manifest: Path | None = typer.Option(None, "--input-manifest"),
+    profile: Profile = typer.Option(Profile.COURSE),
+    db: Path = typer.Option(..., "--db"),
+) -> None:
+    """显式补证重试；同输入与第三次拒绝且不调用提取器。"""
+    from bookkeeper.evidence.store import EvidenceStore
+    from bookkeeper.services.vision import BusinessReject, retry_visual_attempt
+
+    del profile  # 作用域由持久化 asset 决定，参数仅为三组 CLI 共用形状。
+    def operation(conn):
+        return retry_visual_attempt(
+            conn, EvidenceStore(evidence_root), asset_id=asset_id,
+            input_manifest=_vision_manifest(input_manifest),
+        )
+
+    _run_m6_command(db, operation)
+
+
+@vision_app.command("list-supplements")
+def vision_list_supplements(
+    profile: Profile = typer.Option(Profile.COURSE),
+    db: Path = typer.Option(..., "--db"),
+) -> None:
+    """只读列出视觉定向补证，不创建普通分类问题。"""
+    from bookkeeper.services.vision import list_visual_supplements
+
+    _run_m6_command(
+        db, lambda conn: list_visual_supplements(conn, profile.value), readonly=True)
+
+
+@vision_app.command("promote")
+def vision_promote(
+    attempt_id: str,
+    confirm_personal_consumption: bool = typer.Option(
+        False, "--confirm-personal-consumption"),
+    profile: Profile = typer.Option(Profile.COURSE),
+    db: Path = typer.Option(..., "--db"),
+) -> None:
+    """显式提交新视觉观察；所有既有金额、重复与分类门禁仍生效。"""
+    from bookkeeper.services.vision import BusinessReject, promote_visual_attempt
+    def operation(conn):
+        return promote_visual_attempt(
+            conn, load_registry(profile), attempt_id=attempt_id,
+            confirm_personal_consumption=confirm_personal_consumption)
+
+    _run_m6_command(db, operation)
+
+
+@vision_app.command("supplement-event")
+def vision_supplement_event(
+    attempt_id: str,
+    target_event_id: str = typer.Option(..., "--target-event-id"),
+    profile: Profile = typer.Option(Profile.COURSE),
+    db: Path = typer.Option(..., "--db"),
+) -> None:
+    """只向指定事项提交视觉补缺，不创建新事项。"""
+    from bookkeeper.services.vision import BusinessReject, supplement_event
+    def operation(conn):
+        return supplement_event(
+            conn, load_registry(profile), attempt_id=attempt_id,
+            target_event_id=target_event_id)
+
+    _run_m6_command(db, operation)
+
+
+@imports_app.command("stage")
+def imports_stage(
+    markdown: Path,
+    source_id: str = typer.Option(..., "--source-id"),
+    platform: str = typer.Option(...),
+    account_id: str = typer.Option(..., "--account-id"),
+    storage_period: str = typer.Option(..., "--storage-period"),
+    evidence_root: Path = typer.Option(..., "--evidence-root"),
+    kind: str | None = typer.Option(None),
+    parser_version: str = typer.Option("md-import-1.0", "--parser-version"),
+    profile: Profile = typer.Option(Profile.COURSE),
+    db: Path = typer.Option(..., "--db"),
+) -> None:
+    """只保存本地 MD 证据并生成暂存，不创建业务事项或分录。"""
+    from bookkeeper.evidence.store import EvidenceStore
+    from bookkeeper.services.md_import import stage_markdown
+
+    def operation(conn):
+        return stage_markdown(
+            conn, EvidenceStore(evidence_root), markdown, source_id=source_id,
+            platform=platform, account_id=account_id, profile=profile.value,
+            storage_period=storage_period, kind=kind, parser_version=parser_version)
+
+    _run_m6_command(db, operation)
+
+
+@imports_app.command("preview")
+def imports_preview(
+    document_id: str,
+    parser_version: str | None = typer.Option(None, "--parser-version"),
+    record_ids: list[str] | None = typer.Option(None, "--record-id"),
+    db: Path = typer.Option(..., "--db"),
+) -> None:
+    """纯查询暂存预览；重复 --record-id 可限定选择集。"""
+    from bookkeeper.services.md_import import preview_import
+
+    def operation(conn):
+        return preview_import(
+            conn, document_id=document_id, parser_version=parser_version,
+            record_ids=record_ids)
+
+    _run_m6_command(db, operation, readonly=True)
+
+
+@imports_app.command("replay")
+def imports_replay(
+    document_id: str,
+    evidence_root: Path = typer.Option(..., "--evidence-root"),
+    kind: str | None = typer.Option(None),
+    parser_version: str = typer.Option("md-import-1.0", "--parser-version"),
+    db: Path = typer.Option(..., "--db"),
+) -> None:
+    """仅从本地证据重放解析器；不重读原始路径、不提交。"""
+    from bookkeeper.evidence.store import EvidenceStore
+    from bookkeeper.services.md_import import replay_markdown
+
+    def operation(conn):
+        return replay_markdown(
+            conn, EvidenceStore(evidence_root), document_id=document_id,
+            kind=kind, parser_version=parser_version)
+
+    _run_m6_command(db, operation)
+
+
+@imports_app.command("commit")
+def imports_commit(
+    document_id: str,
+    record_ids: list[str] | None = typer.Option(None, "--record-id"),
+    preview_hash: str = typer.Option(..., "--preview-hash"),
+    parser_version: str | None = typer.Option(None, "--parser-version"),
+    confirm_amounts: bool = typer.Option(False, "--confirm-amounts"),
+    profile: Profile = typer.Option(Profile.COURSE),
+    db: Path = typer.Option(..., "--db"),
+) -> None:
+    """按显式 record 选择集逐条提交，不自动处理其他暂存行。"""
+    from bookkeeper.services.initialization import commit_import
+    if not record_ids:
+        raise typer.BadParameter("至少显式指定一个 --record-id")
+    def operation(conn):
+        return commit_import(
+            conn, load_registry(profile), document_id=document_id,
+            parser_version=parser_version, record_ids=record_ids,
+            preview_hash=preview_hash, profile=profile,
+            confirm_amounts=confirm_amounts)
+
+    _run_m6_command(db, operation)
+
+
+@imports_app.command("confirm-rule")
+def imports_confirm_rule(
+    record_id: str,
+    preview_hash: str = typer.Option(..., "--preview-hash"),
+    confirmed_by: str = typer.Option(..., "--confirmed-by"),
+    reason: str = typer.Option(...),
+    rule_version: str = typer.Option("1", "--rule-version"),
+    supersedes_overlay_seq: int | None = typer.Option(
+        None, "--supersedes-overlay-seq"),
+    profile: Profile = typer.Option(Profile.COURSE),
+    db: Path = typer.Option(..., "--db"),
+) -> None:
+    """显式确认受限 imported 分类规则，不修改基础 YAML。"""
+    from bookkeeper.services.initialization import confirm_imported_rule
+    def operation(conn):
+        return confirm_imported_rule(
+            conn, load_registry(profile), record_id=record_id,
+            preview_hash=preview_hash, profile=profile,
+            confirmed_by=confirmed_by, reason=reason, rule_version=rule_version,
+            supersedes_overlay_seq=supersedes_overlay_seq)
+
+    _run_m6_command(db, operation)
+
+
+@imports_app.command("confirm-precedent")
+def imports_confirm_precedent(
+    record_id: str,
+    preview_hash: str = typer.Option(..., "--preview-hash"),
+    confirmed_by: str = typer.Option(..., "--confirmed-by"),
+    reason: str = typer.Option(...),
+    scope: str = typer.Option(...),
+    target_category_id: str = typer.Option(..., "--target-category-id"),
+    effective_start: str = typer.Option(..., "--effective-start"),
+    effective_end: str | None = typer.Option(None, "--effective-end"),
+    event_id: str | None = typer.Option(None, "--event-id"),
+    context: str | None = typer.Option(
+        None, help="scenario 上下文的 JSON 对象字符串"),
+    origin_period: str | None = typer.Option(None, "--origin-period"),
+    profile: Profile = typer.Option(Profile.COURSE),
+    db: Path = typer.Option(..., "--db"),
+) -> None:
+    """以真实审核问题为来源，显式确认 single_event/scenario 先例。"""
+    from bookkeeper.services.initialization import confirm_imported_precedent
+    try:
+        parsed_context = json.loads(context) if context is not None else None
+    except json.JSONDecodeError as exc:
+        raise typer.BadParameter("--context 必须是 JSON 对象") from exc
+    if parsed_context is not None and not isinstance(parsed_context, dict):
+        raise typer.BadParameter("--context 必须是 JSON 对象")
+    def operation(conn):
+        return confirm_imported_precedent(
+            conn, load_registry(profile), record_id=record_id,
+            preview_hash=preview_hash, profile=profile,
+            confirmed_by=confirmed_by, reason=reason, scope=scope,
+            target_category_id=target_category_id, effective_start=effective_start,
+            effective_end=effective_end, event_id=event_id,
+            context=parsed_context, origin_period=origin_period)
+
+    _run_m6_command(db, operation)
+
+
+@imports_app.command("reconcile-report")
+def imports_reconcile_report(
+    record_id: str,
+    preview_hash: str = typer.Option(..., "--preview-hash"),
+    profile: Profile = typer.Option(Profile.COURSE),
+    db: Path = typer.Option(..., "--db"),
+) -> None:
+    """只与同 profile/period 的 sealed_original 净额核对。"""
+    from bookkeeper.services.initialization import reconcile_imported_report
+    def operation(conn):
+        return reconcile_imported_report(
+            conn, load_registry(profile), record_id=record_id,
+            preview_hash=preview_hash, profile=profile)
+
+    _run_m6_command(db, operation)
+
+
+@imports_app.command("baseline")
+def imports_baseline(
+    batch_key: str,
+    declaration: Path = typer.Option(..., "--declaration"),
+    profile: Profile = typer.Option(Profile.COURSE),
+    db: Path = typer.Option(..., "--db"),
+) -> None:
+    """按本地 JSON 声明建立独立初始化基线，不推进平台游标。"""
+    from bookkeeper.services.initialization import establish_initialization_baseline
+    def operation(conn):
+        data = json.loads(declaration.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError("基线声明必须是 JSON 对象")
+        return establish_initialization_baseline(
+            conn, load_registry(profile), batch_key=batch_key,
+            profile=profile, **data)
+
+    _run_m6_command(db, operation)
+
+
+@app.command("run-batch")
+def cmd_run_batch(
+    batch_key: str,
+    profile: Profile = typer.Option(Profile.COURSE),
+    db: Path | None = typer.Option(None),
+    target_period: str | None = typer.Option(None),
+) -> None:
+    conn = _conn(db)
+    registry = load_registry(profile)
+    summary = run_batch(conn, batch_key, registry,
+                        target_period=target_period)
+    typer.echo(json.dumps(summary, ensure_ascii=False, indent=2))
+
+
+@refunds_app.command("allocate")
+def refunds_allocate(
+    refund_event_id: str,
+    profile: Profile = typer.Option(Profile.COURSE),
+    db: Path | None = typer.Option(None),
+) -> None:
+    """在本地数据库执行一次确定性退款分配。"""
+    from bookkeeper.services.refunds import allocate_refund
+    conn = _conn(db)
+    registry = load_registry(profile)
+    result = allocate_refund(conn, registry, refund_event_id)
+    typer.echo(json.dumps(result, ensure_ascii=False, indent=2))
+
+
+@issues_app.command("list")
+def issues_list(
+    batch_key: str = typer.Option(..., help="互动包所属批次键"),
+    profile: Profile = typer.Option(Profile.COURSE),
+    db: Path | None = typer.Option(None),
+) -> None:
+    """互动包预览（M4-A）：纯派生，不写状态、不计数。"""
+    conn = _conn(db)
+    registry = load_registry(profile)
+    pack = build_interaction_pack(conn, batch_key=batch_key,
+                                  registry=registry)
+    typer.echo(json.dumps(pack, ensure_ascii=False, indent=2))
+
+
+@issues_app.command("answer")
+def issues_answer(
+    issue_id: str,
+    category: str | None = typer.Option(None, help="分类问题：类目 ID"),
+    kind: str | None = typer.Option(None, help="消费属性问题：consumption_kind"),
+    amount: int | None = typer.Option(None, help="金额未决问题：金额（分）"),
+    batch_key: str | None = typer.Option(
+        None, "--batch-key", help="该问题实际投递过的批次键；多批投递时必填"),
+    profile: Profile = typer.Option(Profile.COURSE),
+    db: Path | None = typer.Option(None),
+) -> None:
+    conn = _conn(db)
+    registry = load_registry(profile)
+    result = answer_issue(conn, registry, issue_id,
+                          category=category, consumption_kind=kind,
+                          amount_minor=amount, batch_key=batch_key)
+    typer.echo(f"answer result: {result}")
+
+
+@issues_app.command("feedback")
+def issues_feedback(
+    batch_key: str = typer.Option(..., help="反馈针对的批次键"),
+    feedback_id: str = typer.Option(..., help="确定性反馈批次 ID（重放幂等）"),
+    answers: Path | None = typer.Option(
+        None, help="回答 JSON 文件：[{issue_id, category?|consumption_kind?|amount_minor?|precedent_scope?}]；缺省为空反馈（全部记无进展）"),
+    profile: Profile = typer.Option(Profile.COURSE),
+    db: Path | None = typer.Option(None),
+) -> None:
+    """提交反馈包（M4-C）：回答＋无进展＋兜底＋原批次恢复。"""
+    conn = _conn(db)
+    registry = load_registry(profile)
+    data = json.loads(answers.read_text(encoding="utf-8")) if answers else []
+    result = submit_feedback(conn, registry, batch_key=batch_key,
+                             feedback_batch_id=feedback_id, answers=data)
+    typer.echo(json.dumps(result, ensure_ascii=False, indent=2,
+                          default=str))
+
+
+@reports_app.command("weekly")
+def reports_weekly(
+    week_start: str = typer.Option(...),
+    week_end: str = typer.Option(...),
+    profile: Profile = typer.Option(Profile.COURSE),
+    db: Path | None = typer.Option(None),
+) -> None:
+    """纯派生周报预览，不写快照或业务状态。"""
+    from bookkeeper.services.reports import build_weekly_report
+    conn = _conn(db)
+    result = build_weekly_report(
+        conn, load_registry(profile), week_start=week_start, week_end=week_end)
+    typer.echo(json.dumps(result, ensure_ascii=False, indent=2))
+
+
+@reports_app.command("monthly")
+def reports_monthly(
+    period: str = typer.Option(...),
+    save_latest: bool = typer.Option(False, "--save-latest"),
+    sealed_original: bool = typer.Option(False, "--sealed-original"),
+    profile: Profile = typer.Option(Profile.COURSE),
+    db: Path | None = typer.Option(None),
+) -> None:
+    """默认预览；只有显式 --save-latest 才追加 latest_analysis。"""
+    from bookkeeper.services.reports import build_monthly_report, save_report_snapshot
+    if save_latest and sealed_original:
+        raise typer.BadParameter("--save-latest 与 --sealed-original 不能同时使用")
+    conn = _conn(db)
+    registry = load_registry(profile)
+    version = "sealed_original" if sealed_original else "preview"
+    result = build_monthly_report(conn, registry, period=period, version=version)
+    if save_latest:
+        latest = build_monthly_report(
+            conn, registry, period=period, version="latest_analysis")
+        result = save_report_snapshot(
+            conn, registry, period=period, report_kind="monthly",
+            version="latest_analysis", payload=latest)
+    typer.echo(json.dumps(result, ensure_ascii=False, indent=2))
+
+
+@reports_app.command("annual")
+def reports_annual(
+    year: str = typer.Option(...),
+    save_latest: bool = typer.Option(False, "--save-latest"),
+    sealed_original: bool = typer.Option(False, "--sealed-original"),
+    profile: Profile = typer.Option(Profile.COURSE),
+    db: Path | None = typer.Option(None),
+) -> None:
+    """默认年度预览；只有显式 --save-latest 才追加年度分析快照。"""
+    from bookkeeper.services.reports import build_annual_report, save_report_snapshot
+    if save_latest and sealed_original:
+        raise typer.BadParameter("--save-latest 与 --sealed-original 不能同时使用")
+    conn = _conn(db)
+    registry = load_registry(profile)
+    version = "sealed_original" if sealed_original else "preview"
+    result = build_annual_report(conn, registry, year=year, version=version)
+    if save_latest:
+        latest = build_annual_report(
+            conn, registry, year=year, version="latest_analysis")
+        result = save_report_snapshot(
+            conn, registry, period=year, report_kind="annual",
+            version="latest_analysis", payload=latest)
+    typer.echo(json.dumps(result, ensure_ascii=False, indent=2))
+
+
+@periods_app.command("close-month")
+def periods_close_month(
+    period: str,
+    as_of: str = typer.Option(..., "--as-of"),
+    finalize: bool = typer.Option(False, "--finalize"),
+    profile: Profile = typer.Option(Profile.COURSE),
+    db: Path | None = typer.Option(None),
+) -> None:
+    """初始化月结；显式 --finalize 才在到期后执行封存。"""
+    from bookkeeper.services.periods import begin_monthly_close, finalize_monthly_close
+    conn = _conn(db)
+    registry = load_registry(profile)
+    if finalize:
+        result = finalize_monthly_close(
+            conn, registry, period=period, as_of_at=as_of)
+    else:
+        result = begin_monthly_close(
+            conn, registry, period=period, as_of_at=as_of)
+    typer.echo(json.dumps(result, ensure_ascii=False, indent=2))
+
+
+@periods_app.command("close-year")
+def periods_close_year(
+    year: str,
+    as_of: str = typer.Option(..., "--as-of"),
+    finalize: bool = typer.Option(False, "--finalize"),
+    profile: Profile = typer.Option(Profile.COURSE),
+    db: Path | None = typer.Option(None),
+) -> None:
+    """初始化年结；显式 --finalize 才执行逐项清算与封存。"""
+    from bookkeeper.services.annual import begin_annual_close, finalize_annual_close
+    conn = _conn(db)
+    registry = load_registry(profile)
+    if finalize:
+        result = finalize_annual_close(
+            conn, registry, year=year, as_of_at=as_of)
+    else:
+        result = begin_annual_close(
+            conn, registry, year=year, as_of_at=as_of)
+    typer.echo(json.dumps(result, ensure_ascii=False, indent=2))
+
+
+@app.command("discrepancies")
+def discrepancies(db: Path | None = typer.Option(None)) -> None:
+    """本地状态查询：订单显示金额与实付金额的派生差额（M3-B）。"""
+    from bookkeeper.services.reconcile import list_amount_discrepancies
+    conn = _conn(db)
+    typer.echo(json.dumps(list_amount_discrepancies(conn),
+                          ensure_ascii=False, indent=2))
+
+
+@app.command("supplements")
+def supplements(
+    profile: Profile = typer.Option(Profile.COURSE),
+    db: Path | None = typer.Option(None),
+) -> None:
+    """本地状态查询：定向补证派生清单（M3-D）。"""
+    from bookkeeper.services.interaction import derive_supplement_list
+    conn = _conn(db)
+    typer.echo(json.dumps(derive_supplement_list(conn, profile.value),
+                          ensure_ascii=False, indent=2))
+
+
+@app.command("status")
+def status(db: Path | None = typer.Option(None)) -> None:
+    conn = _conn(db)
+    for table, column, label in [
+        ("observation", "record_type", "观察"),
+        ("economic_event", "status", "事项"),
+        ("ledger_entry", "entry_type", "分录"),
+        ("issue", "status", "问题"),
+        ("batch", "current_stage", "批次"),
+    ]:
+        rows = conn.execute(
+            f"SELECT {column} AS s, COUNT(*) c FROM {table} GROUP BY 1"
+        ).fetchall()
+        summary = {r["s"]: r["c"] for r in rows}
+        typer.echo(f"{label}: {summary}")
+
+
+if __name__ == "__main__":
+    app()

@@ -1,0 +1,166 @@
+# ============================================================
+# 状态迁移表（五类状态机）—— M0 规格基线
+# 版本：1.0.0  基线日期：2026-12-28  状态：frozen-baseline
+# 权威来源：
+#   - 工作流 v2.0 §5（五类状态机）、§12.4（关键崩溃窗口）
+#   - 开发计划 v2.0 §4.3
+# 说明：transitions 之外的一切迁移均为禁止迁移；forbidden 单独
+#   列出最容易误写的迁移作为显式测试锚点。
+# ============================================================
+
+version: "1.0.0"
+baseline_date: "2026-12-28"
+status: frozen-baseline
+
+machines:
+
+  # ---------------- 5.1 批次状态 ----------------
+  batch:
+    states:
+      created:                    批次已建立，确定性批次键已生成
+      collecting:                 采集中
+      processing:                 结构化与处理中
+      reconciling:                核账中
+      awaiting_feedback:          等待用户反馈（条件分支）
+      ready_to_post:              已确定事项待入账
+      posting:                    正式入账中
+      completed:                  正常完成
+      completed_with_open_issues: 带遗留问题完成（已确定事项已入账）
+      failed:                     技术失败，从已保存检查点恢复
+    transitions:
+      - {from: created,           to: collecting,   trigger: 开始采集}
+      - {from: collecting,        to: processing,   trigger: 原始证据保存与校验完成}
+      - {from: processing,        to: reconciling,  trigger: 结构化完成}
+      - {from: processing,        to: awaiting_feedback, trigger: 存在需用户反馈的问题}
+      - {from: reconciling,       to: ready_to_post, trigger: 核账完成}
+      - {from: reconciling,       to: awaiting_feedback, trigger: 存在需用户反馈的问题}
+      - {from: awaiting_feedback, to: processing,   trigger: 反馈处理完成，回到适当处理阶段}
+      - {from: ready_to_post,     to: posting,      trigger: 开始入账}
+      - {from: posting,           to: completed,    trigger: 全部事项处置完成}
+      - {from: posting,           to: completed_with_open_issues, trigger: 已确定事项入账完毕但仍有遗留问题}
+      - {from: "*",               to: failed,       trigger: 技术失败（L1-L5 按异常矩阵）}
+      - {from: failed,            to: collecting,   trigger: 从已保存检查点恢复，按检查点回到对应阶段}
+      - {from: failed,            to: processing,   trigger: 从已保存检查点恢复}
+      - {from: failed,            to: posting,      trigger: 从已保存检查点恢复}
+    forbidden:
+      - {from: completed,         to: collecting,   reason: "重放相同触发复用原批次，不重新创建、不重新采集"}
+      - {from: completed_with_open_issues, to: collecting, reason: 同上}
+    invariants:
+      - 批次状态不替代事项状态；批次有遗留问题不等于已确定事项必须等待
+      - 数据库提交后才更新批次检查点
+
+  # ---------------- 5.2 外部查询状态 ----------------
+  external_query:
+    states:
+      prepared:            查询区间、本地UUID、请求哈希、批次键已持久化，尚未发送
+      submitting:          提交中
+      submitted:           已保存 query_id，只允许取原答案
+      submission_unknown:  不能确认外部是否收到查询
+      answered:            原始答案已保存
+      expired:             超过取答上限或期限
+      failed:              失败
+    transitions:
+      - {from: prepared,           to: submitting,  trigger: 发起提交}
+      - {from: submitting,         to: submitted,   trigger: 返回并保存 query_id}
+      - {from: submitting,         to: submission_unknown, trigger: 提交结果不明（超时/崩溃）}
+      - {from: submitted,          to: answered,    trigger: 原 query_id 取答成功并保存原始证据}
+      - {from: submitted,          to: expired,     trigger: 达到取答上限（5次/24小时）}
+      - {from: submitted,          to: failed,      trigger: 明确失败}
+      - {from: submission_unknown, to: submitted,   trigger: 通过本地UUID恢复原查询确认已提交}
+      - {from: submission_unknown, to: failed,      trigger: 用户授权转截图补证或人工一键查询}
+    forbidden:
+      - {from: submission_unknown, to: prepared,    reason: "不得自动重新 ask；只有用户明确授权才发起新查询"}
+      - {from: submission_unknown, to: submitting,  reason: 同上}
+      - {from: answered,           to: submitting,  reason: "解析失败只重放本地证据，同一原始响应的解析失败不触发重新采集"}
+    invariants:
+      - 每支付账户每批次最多提交一次合并查询
+      - dispatched_unknown 只继续取原结果，不重新 ask
+
+  # ---------------- 5.3 问题状态 ----------------
+  issue:
+    states:
+      open:      新问题或问题新版本
+      pending:   随互动包成功投递，等待用户
+      answered:  收到回答或补证，尚未通过校验与下游重算
+      resolved:  验证通过且下游重算完成
+      deferred:  达到上限且兜底动作已成功写入
+      cancelled: 已不适用
+    transitions:
+      - {from: open,      to: pending,   trigger: 互动包成功投递}
+      - {from: pending,   to: answered,  trigger: 收到回答或补证}
+      - {from: pending,   to: pending,   trigger: "用户回复但未触及该问题，记无进展（no_progress_count+1）"}
+      - {from: pending,   to: deferred,  trigger: 达到上限且兜底成功, guard: fallback_write_success}
+      - {from: pending,   to: cancelled, trigger: 已不适用}
+      - {from: answered,  to: resolved,  trigger: 校验通过且下游重算完成, guard: validated_and_recomputed}
+      - {from: answered,  to: open,      trigger: 仍需补充，形成问题新版本（version+1）}
+      - {from: answered,  to: deferred,  trigger: 达到上限且兜底成功, guard: fallback_write_success}
+      - {from: resolved,  to: open,      trigger: 新证据或用户主动重开}
+      - {from: deferred,  to: open,      trigger: 新证据或用户主动重开}
+    forbidden:
+      - {from: pending,  to: resolved,   reason: "answered 不等于 resolved；必须经过校验与下游重算"}
+      - {from: open,     to: resolved,   reason: 同上}
+      - {from: "*",      to: deferred,   reason: "兜底写入失败时不得进入 deferred，另建技术异常", guard_violation: fallback_write_success=false}
+    invariants:
+      - deferred 不进入每周常规追问
+      - 封存后重开旧问题创建调整批次，不把旧周期改回 closing
+
+  # ---------------- 5.4 经济事项状态 ----------------
+  economic_event:
+    states:
+      candidate:          候选事项
+      evaluating:         核查评估中
+      blocked:            被阻断（默认只阻断自身）
+      ready_to_post:      满足入账门槛
+      posted:             已正式入账
+      deferred_unposted:  事实性例外未入账（等待年结清算）
+      excluded:           明确排除
+    transitions:
+      - {from: candidate,  to: evaluating,   trigger: 开始核查}
+      - {from: evaluating, to: ready_to_post, trigger: 通过入账门槛, guard: posting_gate}
+      - {from: evaluating, to: blocked,      trigger: 存在未决问题}
+      - {from: blocked,    to: ready_to_post, trigger: 问题解决或分类兜底完成}
+      - {from: blocked,    to: deferred_unposted, trigger: 事实性例外达到上限（消费性质/金额/重复关系未决）}
+      - {from: ready_to_post, to: posted,    trigger: 事务写入成功（posting_key 幂等）}
+      - {from: blocked,    to: excluded,     trigger: 确定为非消费/他人支出/重复观察}
+      - {from: candidate,  to: excluded,     trigger: 明确排除（如取消、未支付、支付失败订单）}
+      - {from: evaluating, to: excluded,     trigger: 明确排除}
+      - {from: deferred_unposted, to: excluded, trigger: 年结清算明确排除}
+      - {from: deferred_unposted, to: ready_to_post, trigger: 年结清算确认入账或暂估入账}
+    forbidden:
+      - {from: posted, to: excluded,   reason: "已入账事项纠错通过调整分录，不物理删除历史"}
+      - {from: posted, to: evaluating, reason: 同上}
+      - {from: deferred_unposted, to: posted, reason: "必须经 ready_to_post 门槛；年结暂估也要显式入账动作"}
+    invariants:
+      - 分类兜底后可 posted，同时保留 classification_status=provisional
+      - 单事项异常默认只阻断自身
+
+  # ---------------- 5.5 周期状态 ----------------
+  period:
+    states:
+      open:                   周期进行中
+      closing:                月结/年结收尾中
+      sealed:                 正常封存（已知可量化事项均已入账或明确排除）
+      sealed_with_exceptions: 例外封存（仍有无法量化事项、实质争议或覆盖缺口）
+    transitions:
+      - {from: open,    to: closing,   trigger: 到达月结/年结触发}
+      - {from: closing, to: sealed,    trigger: 封存前检查全部通过}
+      - {from: closing, to: sealed_with_exceptions, trigger: 宽限与兜底完成后仍有例外}
+    terminal_states: [sealed, sealed_with_exceptions]
+    forbidden:
+      - {from: sealed,                 to: closing, reason: "两者都是终态；封存后变化通过调整分录与新报告版本处理"}
+      - {from: sealed_with_exceptions, to: closing, reason: 同上}
+      - {from: sealed,                 to: open,    reason: 同上}
+      - {from: sealed_with_exceptions, to: open,    reason: 同上}
+    invariants:
+      - 不无限等待；月结默认 7 天最终宽限后必须进入终态之一
+      - 月度状态不被年度机械继承，年度独立清算和判断
+
+# ------------------------------------------------------------
+# 关键崩溃窗口与恢复（工作流 v2.0 §12.4）
+# ------------------------------------------------------------
+crash_windows:
+  - {window: 原始保存后、游标更新前, recovery: "重叠采集，按观察身份去重；不得先推进游标再保存证据"}
+  - {window: 外部查询发出后、查询ID保存前, recovery: "submission_unknown，不盲目重发"}
+  - {window: 原始回答保存后、解析前, recovery: "从本地证据重放，不重新查询"}
+  - {window: 正式分录提交后、批次状态更新前, recovery: "按 posting_key 查询并复用结果"}
+  - {window: 兜底写入失败, recovery: "不进入 deferred，创建技术异常"}

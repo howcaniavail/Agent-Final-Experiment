@@ -1,0 +1,11 @@
+# 开发/测试与 Linux 运行兼容依赖（锁定版本，2026-12-29 环境实测）
+# tzdata 为精简 Linux 提供 Asia/Shanghai 时区数据兜底。
+# 安装：python3 -m pip install -r requirements-dev.txt
+# 运行测试：python3 -m pytest tests/ -q
+# CLI：PYTHONPATH=src python3 -m bookkeeper.cli.main --help
+pydantic==2.13.4
+typer==0.25.1
+PyYAML==6.0.4
+pytest==9.2.0
+tzdata==2026.6
+Pillow==11.3.0

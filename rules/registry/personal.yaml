@@ -1,0 +1,351 @@
+# ============================================================
+# 个人应用规则注册表（profile: personal）—— M0 基线
+# 版本：1.0.0  基线日期：2026-12-28
+# 来源：rules-R01-R17.md（原版，个人真实使用），每条保留原始
+#   确认日期；互动口径按 2026-12-28 确认统一为 v2.0。
+# 个人差异（D001—D003）见《个人应用与课程实验逻辑差异.md》，
+#   本文件只登记规则条目，差异叙述以台账为准。
+# 全部 draft 项（类目补全、教育投资更名、收入映射）已于
+#   2026-12-28 经用户确认，现均为 active。
+# 日期口径：每条规则的 confirmed_at 为该规则的原始业务确认日期
+#   （original_confirmed_at 语义）；本注册表整体于 2026-12-28 经用户
+#   确认冻结（registry_confirmed_at，见下方字段）。审计时区分两者，
+#   不得把注册表冻结日当作各规则的业务确认日。
+# ============================================================
+
+profile: personal
+version: "1.0.0"
+baseline_date: "2026-12-28"
+registry_confirmed_at: "2026-12-28"
+
+# 个人版类目清单：涵盖收支（来源：用户 2026-12-28 提供类目图·个人版，
+#   被截断名称的补全已于 2026-12-28 经用户确认）
+categories:
+  direction_note: 个人版涵盖支出与收入
+  expense:
+    - {category_id: PE-HOUSING-WANDA,   name: 住房-成都金牛万达, status: active, note: 图中显示“住房-万达”，全称按原版 R04/R05 补全，2026-12-28 确认}
+    - {category_id: PE-HOUSING-YOULUN,  name: 住房-湛江邮轮城,   status: active, note: 图中显示“住房-邮轮”，全称按原版 R04/R05 补全，2026-12-28 确认}
+    - {category_id: PE-HOUSING-SHANDUN, name: 住房-珊顿,         status: active, note: 图中显示“住房-珊*”，按“珊顿”补全，2026-12-28 确认}
+    - {category_id: PE-HOUSING-OTHER,   name: 住房-其他}
+    - {category_id: PE-DAILY-COMM,      name: 日用-通讯,         status: active, note: 图中显示“日用-通*”，按“日用-通讯”补全，2026-12-28 确认}
+    - {category_id: PE-FOOD,            name: 伙食费}
+    - {category_id: PE-DAILY,           name: 日用}
+    - {category_id: PE-TRANSPORT,       name: 交通}
+    - {category_id: PE-INSURANCE,       name: 保险}
+    - {category_id: PE-EDUCATION,       name: 教育投资}
+    - {category_id: PE-MEDICAL,         name: 医疗健康}
+    - {category_id: PE-ENTERTAIN,       name: 娱乐}
+    - {category_id: PE-SHOPPING,        name: 购物}
+    - {category_id: PE-TRAVEL,          name: 旅行}
+    - {category_id: PE-REDPACKET,       name: 红包}
+    - {category_id: PE-CHARITY,         name: 慈善}
+    - {category_id: PE-RESERVE,         name: 备用金}
+    - {category_id: PE-BIGTICKET,       name: 大额购置}
+  income:
+    - {category_id: PE-INC-RENT,        name: 房租}
+    - {category_id: PE-INC-BUSINESS,    name: 经营款}
+    - {category_id: PE-INC-INVEST,      name: 投资收益}
+  reserved: [SYS-UNLINKED-CONSUMPTION]
+
+# 个人版兜底目标（差异台账 D001 personal 侧）
+fallback_targets:
+  classification_fallback: PE-RESERVE   # 备用金，保留 classification_status=provisional
+  annual_unverified: PE-RESERVE
+
+rules:
+  - rule_id: PERSONAL-001
+    rule_type: classification
+    name: 衣物鞋帽与床品
+    statement: 衣物鞋帽（含童装/鞋/袜/帽）→ 购物；床品不算衣物 → 日用
+    product_conditions: [衣物, 鞋帽, 童装, 袜子]
+    target_category: PE-SHOPPING
+    secondary: {product_conditions: [床品], target_category: PE-DAILY}
+    scope: 长期规则
+    priority: 50
+    effective_date: 2026-11-02
+    confirmation_source: 原版 R01
+    confirmed_at: 2026-11-02
+    version: "1.0"
+    status: active
+    legacy_aliases: [legacy_orig_R01]
+
+  - rule_id: PERSONAL-002
+    rule_type: classification
+    name: 日用小物
+    statement: 个人护理/卫生巾/床品/绿植/家居小物/咖啡 → 日用
+    product_conditions: [个人护理, 卫生巾, 床品, 绿植, 家居小物, 咖啡]
+    target_category: PE-DAILY
+    scope: 长期规则
+    priority: 50
+    effective_date: 2026-11-02
+    confirmation_source: 原版 R02
+    confirmed_at: 2026-11-02
+    version: "1.0"
+    status: active
+    legacy_aliases: [legacy_orig_R02]
+
+  - rule_id: PERSONAL-003
+    rule_type: classification
+    name: 教育类
+    statement: 教育用品/文具教具/图书/学费/考级/儿童乐器 → 教育投资
+    product_conditions: [教育用品, 文具, 教具, 图书, 学费, 考级, 儿童乐器]
+    target_category: PE-EDUCATION
+    scope: 长期规则
+    priority: 50
+    effective_date: 2026-11-02
+    confirmation_source: 原版 R03（12-20 增补乐器）；原版目标写作“教育-孩子”，按 2026-12-28 类目图统一为“教育投资”，2026-12-28 确认
+    confirmed_at: 2026-11-02
+    version: "1.0"
+    status: active
+    legacy_aliases: [legacy_orig_R03]
+
+  - rule_id: PERSONAL-004
+    rule_type: classification
+    name: 水电煤到具名住房
+    statement: 水电煤 → 对应具名住房行（成都金牛万达/湛江邮轮城等）；新房产出现先问
+    merchant_conditions: [水费, 电费, 燃气]
+    target_category: null   # 由住房上下文解析到 PE-HOUSING-* 具名类目
+    resolution: 按缴费户号/备注匹配具名住房类目；无法匹配时生成问题
+    scope: 长期规则
+    priority: 50
+    effective_date: 2026-11-02
+    confirmation_source: 原版 R04
+    confirmed_at: 2026-11-02
+    version: "1.0"
+    status: active
+    legacy_aliases: [legacy_orig_R04]
+
+  - rule_id: PERSONAL-005
+    rule_type: classification
+    name: 物业费到具名住房
+    statement: 物业费（湛江）→ 住房-湛江邮轮城；物业费（成都）→ 住房-成都金牛万达
+    merchant_conditions: [物业费]
+    target_category: null
+    resolution: 按房产上下文匹配具名住房类目；无法匹配时生成问题
+    scope: 长期规则
+    priority: 50
+    effective_date: 2026-12-20
+    confirmation_source: 原版 R05
+    confirmed_at: 2026-12-20
+    version: "1.0"
+    status: active
+    legacy_aliases: [legacy_orig_R05]
+
+  - rule_id: PERSONAL-006
+    rule_type: classification
+    name: 伙食费
+    statement: 饮食/外卖/食材/聚餐/超市采买（沃尔玛、吉都汇等）→ 伙食费
+    product_conditions: [饮食, 外卖, 食材, 聚餐, 超市采买]
+    merchant_conditions: [沃尔玛, 吉都汇]
+    target_category: PE-FOOD
+    scope: 长期规则
+    priority: 50
+    effective_date: 2026-12-20
+    confirmation_source: 原版 R06（2026-11-29 先例，12-20 确认为长期规则）
+    confirmed_at: 2026-12-20
+    version: "1.0"
+    status: active
+    legacy_aliases: [legacy_orig_R06]
+
+  - rule_id: PERSONAL-007
+    rule_type: classification
+    name: 医疗健康
+    statement: 医疗健康/药品/门诊/心理咨询 → 医疗健康
+    product_conditions: [医疗, 药品, 门诊, 心理咨询]
+    target_category: PE-MEDICAL
+    scope: 长期规则
+    priority: 50
+    effective_date: 2026-11-02
+    confirmation_source: 原版 R07
+    confirmed_at: 2026-11-02
+    version: "1.0"
+    status: active
+    legacy_aliases: [legacy_orig_R07]
+
+  - rule_id: PERSONAL-008
+    rule_type: classification
+    name: 交通
+    statement: 打车/加油/充电/停车/洗车（含“Car”标签商户）→ 交通
+    product_conditions: [打车, 加油, 充电, 停车, 洗车]
+    target_category: PE-TRANSPORT
+    scope: 长期规则
+    priority: 50
+    effective_date: 2026-12-20
+    confirmation_source: 原版 R08
+    confirmed_at: 2026-12-20
+    version: "1.0"
+    status: active
+    legacy_aliases: [legacy_orig_R08]
+
+  - rule_id: PERSONAL-009
+    rule_type: classification
+    name: 娱乐
+    statement: 鲜花/门票/手工/桌游/道具 → 娱乐
+    product_conditions: [鲜花, 门票, 手工, 桌游, 道具]
+    target_category: PE-ENTERTAIN
+    scope: 长期规则
+    priority: 50
+    effective_date: 2026-11-02
+    confirmation_source: 原版 R09（12-20 鲜花确认）
+    confirmed_at: 2026-11-02
+    version: "1.0"
+    status: active
+    legacy_aliases: [legacy_orig_R09]
+
+  - rule_id: PERSONAL-010
+    rule_type: classification
+    name: 慈善
+    statement: 公益捐款 → 慈善
+    product_conditions: [公益, 捐款]
+    target_category: PE-CHARITY
+    scope: 长期规则
+    priority: 50
+    effective_date: 2026-12-20
+    confirmation_source: 原版 R10
+    confirmed_at: 2026-12-20
+    version: "1.0"
+    status: active
+    legacy_aliases: [legacy_orig_R10]
+
+  - rule_id: PERSONAL-011
+    rule_type: classification
+    name: 党费
+    statement: 党费 → 备用金
+    product_conditions: [党费]
+    target_category: PE-RESERVE
+    scope: 长期规则
+    priority: 50
+    effective_date: 2026-11-16
+    confirmation_source: 原版 R11；个人特有，课程版无此规则
+    confirmed_at: 2026-11-16
+    version: "1.0"
+    status: active
+    legacy_aliases: [legacy_orig_R11]
+
+  - rule_id: PERSONAL-012
+    rule_type: interaction
+    name: 扫码转账给个人（非餐饮）
+    statement: 扫码转账给个人且非餐饮 → 生成问题询问性质（人情/慈善/教育）
+    scope: 长期规则
+    priority: 60
+    effective_date: 2026-12-20
+    confirmation_source: 原版 R12；互动口径按 v2.0 §9 执行
+    confirmed_at: 2026-12-20
+    version: "1.0"
+    status: active
+    legacy_aliases: [legacy_orig_R12]
+
+  - rule_id: PERSONAL-013
+    rule_type: classification
+    name: 猫超卡/购物金 0 元订单（个人版）
+    statement: 按各单品从猫超卡/购物金中的实际扣减金额和对应商品品类入账；不得因订单页显示 0 元记为 0 元消费；充值属账户划转不计支出；无实扣证据时先生成补证问题，达到上限按事实未决例外处理
+    scope: 长期规则
+    priority: 70
+    effective_date: 2026-11-16
+    confirmation_source: 原版 R13 + 差异台账 D002 personal 侧
+    confirmed_at: 2026-11-16
+    version: "1.0"
+    status: active
+    legacy_aliases: [legacy_orig_R13]
+
+  - rule_id: PERSONAL-014
+    rule_type: exclusion
+    name: 投资划转与理财收益
+    statement: 基金/理财买入 → 投资划转，不计支出；理财收益 → 收入（投资收益）
+    scope: 长期规则
+    priority: 80
+    effective_date: 2026-12-20
+    confirmation_source: 原版 R14
+    confirmed_at: 2026-12-20
+    version: "1.0"
+    status: active
+    legacy_aliases: [legacy_orig_R14]
+    income_mapping: {target_category: PE-INC-INVEST, status: active, note: 收益类目映射 2026-12-28 确认}
+
+  - rule_id: PERSONAL-015
+    rule_type: filter
+    name: 余额宝微小收益忽略
+    statement: 余额宝收益 ±0.02 元以内 → 忽略，不生成事项
+    scope: 长期规则
+    priority: 80
+    effective_date: 2026-12-20
+    confirmation_source: 原版 R15；个人特有，课程版无此规则
+    confirmed_at: 2026-12-20
+    version: "1.0"
+    status: active
+    legacy_aliases: [legacy_orig_R15]
+
+  - rule_id: PERSONAL-016
+    rule_type: classification
+    name: 以实扣为准
+    statement: 微信/闪购页金额与实扣不一致 → 以实扣为准；“去重”仅限确定性同一交易，模糊相似不自动合并
+    scope: 长期规则
+    priority: 70
+    effective_date: 2026-12-20
+    confirmation_source: 原版 R16，按 v2.0 §8.2/§8.6 限定语义
+    confirmed_at: 2026-12-20
+    version: "1.0"
+    status: active
+    legacy_aliases: [legacy_orig_R16]
+
+  - rule_id: PERSONAL-017
+    rule_type: report_mapping
+    name: 退款展示（个人版）
+    statement: 本月订单退款按原消费与退款双行冲销后的净结果展示；跨月退款进入“存钱金额区·退款栏目”；保险理赔按跨月类处理，并在医疗行备注对应支出总额；底层分录不可变，仅为展示映射
+    scope: 长期规则
+    priority: 50
+    effective_date: 2026-11-02
+    confirmation_source: 原版 R17 + 差异台账 D003 personal 侧
+    confirmed_at: 2026-11-02
+    version: "1.0"
+    status: active
+    legacy_aliases: [legacy_orig_R17]
+
+  - rule_id: PERSONAL-018
+    rule_type: classification
+    name: 微信个人姓名商户（铁规矩3）
+    statement: 微信商户名是个人姓名（扫码/转账）→ 基本是私人餐饮摊位 → 伙食费；无备注仍先按 v2.0 互动口径询问
+    target_category: PE-FOOD
+    scope: 长期规则
+    priority: 55
+    effective_date: 2026-12-01
+    confirmation_source: 原版“三条铁规矩”第 3 条；追问节奏按 v2.0 集中互动包
+    confirmed_at: 2026-12-01
+    version: "1.0"
+    status: active
+
+  - rule_id: PERSONAL-019
+    rule_type: classification
+    name: 收入归类
+    statement: 房租收入 → 房租；有喜分红/经营款 → 经营款；投资到期利息/理财收益/余额宝收益（超出忽略阈值部分）→ 投资收益；收入在个人账本进入“存钱金额区”展示
+    scope: 长期规则
+    priority: 50
+    effective_date: 2026-12-28
+    confirmation_source: 原版“收入（全进存钱金额区）”一节 + 2026-12-28 个人类目图；映射关系 2026-12-28 经用户确认
+    confirmed_at: 2026-12-28
+    version: "1.0"
+    status: active
+
+  - rule_id: PERSONAL-020
+    rule_type: interaction
+    name: 互动上限（个人版）
+    statement: 同一问题初次＋2 次重提；月结最终宽限 7 天；达到上限按兜底矩阵执行。旧口径“当晚未复次日再问、同一事项只问一次”自 2026-12-28 起废止
+    scope: 长期规则
+    priority: 90
+    effective_date: 2026-12-28
+    confirmation_source: 2026-12-28 用户确认以 v2.0 为准
+    confirmed_at: 2026-12-28
+    version: "1.0"
+    status: active
+
+  - rule_id: PERSONAL-021
+    rule_type: interaction
+    name: 不新增类目（铁规矩2）
+    statement: 分类只能使用本注册表 categories 中已有类目；确需新增先请示用户；“待分类支出/未关联消费/待核实支出”为系统保留类目，不视为新增用户类目
+    scope: 长期规则
+    priority: 90
+    effective_date: 2026-12-01
+    confirmation_source: 原版“三条铁规矩”第 2 条，按 2026-12-28 类目图重述
+    confirmed_at: 2026-12-01
+    version: "1.0"
+    status: active

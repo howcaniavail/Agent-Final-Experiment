@@ -1,0 +1,168 @@
+# 样本类别：年结（annual）
+# 对应：工作流 v2.0 §10.3、§10.4、§10.5、§11.3
+category: annual
+samples:
+
+  - sample_id: ANNUAL-001
+    title: 年初例外、年末新证据确认入账
+    source_ref: 开发计划 v2.0 §6 必测样本
+    rule_ids: []
+    given: 2026-02 一笔支付“是否本人消费不明”例外封存；2026-12 年结前用户确认属本人消费且金额确定
+    when: 年结清算
+    expected:
+      shared: 该事项确认入账，计入年度支出；年度可 sealed（若无其他例外）；原 2 月封存报告不改写
+    check:
+      expect:
+        event: {status: posted, amount_status: confirmed}
+        entry: {entry_type: annual_settlement_adjustment, amount_status: confirmed}
+        period_2026_02_report: {unchanged: true}
+        year_2026: {status: sealed}
+      forbid: [rewrite_sealed_period, silent_inclusion_without_adjustment]
+    forbidden: 回改 2 月周期状态；在年报中无声纳入而无调整记录
+    audit: 年结调整分录、原周期、原问题关联完整
+
+  - sample_id: ANNUAL-002
+    title: 年末暂估入账
+    source_ref: 工作流 v2.0 §10.3、§10.4
+    rule_ids: []
+    given: 有真实资金流出，金额只能取得普通订单显示金额（有参考意义），用途仍不明
+    when: 年结清算
+    expected:
+      shared: 暂估入账，amount_status=estimated，recognition_basis=annual_settlement，披露不确定性
+      course: 进入“待核实支出”
+      personal: 进入“备用金”
+    check:
+      expect:
+        entry: {amount_status: estimated, recognition_basis: annual_settlement}
+        course:  {entry: {category_id: SYS-PENDING-VERIFICATION}}
+        personal: {entry: {category_id: PE-RESERVE}}
+      forbid: [estimated_marked_confirmed, estimation_changes_posting_gate]
+    forbidden: 把暂估标记为 confirmed；年结暂估改变常规入账门槛
+    audit: 证据等级、暂估依据、原问题编号保留
+
+  - sample_id: ANNUAL-003
+    title: 无法量化备忘
+    source_ref: 工作流 v2.0 §10.3
+    rule_ids: []
+    given: 知道可能存在一笔现金支出，但没有任何可用金额证据
+    when: 年结清算
+    expected:
+      shared: 形成无法量化备忘，amount_minor=null 且 amount_status=unknown，不计金额、不生成分录；年度 sealed_with_exceptions
+    check:
+      expect:
+        event: {amount_minor: null, amount_status: unknown, status: deferred_unposted}
+        entry_count: 0
+        year_2026: {status: sealed_with_exceptions}
+      forbid: [fabricated_amount, unknown_amount_in_summary, entry_without_amount]
+    forbidden: 虚构金额；按“估计大概数”入账；unknown 金额进入任何汇总
+    audit: 备忘内容、原因、无证据说明
+
+  - sample_id: ANNUAL-004
+    title: 覆盖缺口的年度处置
+    source_ref: 工作流 v2.0 §10.3
+    rule_ids: []
+    given: 某来源 2026-06 整月区间缺失（Cookie 失效未补），无法知道具体事项
+    when: 年结清算
+    expected:
+      shared: 保留覆盖缺口说明，年度 sealed_with_exceptions；不编造该月交易
+    check:
+      expect:
+        coverage_gaps: [{source: taobao, range: "2026-06"}]
+        year_2026: {status: sealed_with_exceptions}
+      forbid: [gap_recorded_as_zero_expense, fabricated_events_in_gap]
+    forbidden: 把缺口区间记为零支出；编造交易填满缺口
+    audit: 缺口区间、原因、补证历史可追溯
+
+  - sample_id: ANNUAL-005
+    title: 月度例外不机械继承到年度
+    source_ref: 工作流 v2.0 §5.5、§11.3
+    rule_ids: []
+    given: 2026 年内多个月为 sealed_with_exceptions，但全部例外在年结时已清算
+    when: 年度状态判断
+    expected:
+      shared: 年度可判 sealed；月度曾例外不自动决定年度例外
+    check:
+      expect:
+        year_2026: {status: sealed}
+      forbid: [year_inherits_month_exceptions]
+    forbidden: 因存在例外月份直接把年度置为 sealed_with_exceptions
+    audit: 年度独立清算记录
+
+  - sample_id: ANNUAL-006
+    title: 已取消订单不得按显示金额暂估
+    source_ref: 工作流 v2.0 §10.4
+    rule_ids: [SHARED-002]
+    given: 年结时发现一笔已取消的订单，订单显示金额 500.00 元，无支付记录
+    when: 年结暂估判断
+    expected:
+      shared: 明确排除（非支出），不计入年度支出
+    check:
+      expect:
+        event: {status: excluded}
+        entry_count: 0
+      forbid: [mechanical_estimation_from_display_amount]
+    forbidden: 按 500.00 元暂估入账
+    audit: 排除依据（取消状态证据）保存
+
+  - sample_id: ANNUAL-007
+    title: 猫超卡/购物金 0 元订单无实扣证据不得暂估
+    source_ref: 工作流 v2.0 §10.4、差异台账 D002
+    rule_ids: [COURSE-014, PERSONAL-013]
+    given: 猫超卡 0 元订单，无单品实扣或账户扣减证据，补证已达互动上限
+    when: 年结暂估判断
+    expected:
+      shared: 不按显示金额（0 元以外的任何推算值）暂估；无金额证据则按无法量化备忘处理
+    check:
+      expect:
+        event: {amount_status: unknown}
+      forbid: [mechanical_estimation_from_display_amount, zero_yuan_treated_as_real_zero_with_stored_value]
+    forbidden: 推算储值扣减金额；把储值 0 元单当作普通真实 0 元消费关闭
+    audit: 补证历史与兜底记录完整
+
+  - sample_id: ANNUAL-008
+    title: 已知他渠道支付且实付不明不得暂估
+    source_ref: 工作流 v2.0 §10.4
+    rule_ids: []
+    given: 订单显示金额 800.00 元，已知由未接入支付方式付款，实付关系不明，补证无结果
+    when: 年结暂估判断
+    expected:
+      shared: 不按订单显示金额暂估；金额不明 → 无法量化备忘，年度例外
+    check:
+      expect:
+        event: {amount_minor: null, amount_status: unknown}
+        entry_count: 0
+      forbid: [mechanical_estimation_from_display_amount]
+    forbidden: 按 800.00 元暂估入账
+    audit: 渠道不明说明与补证记录保存
+
+  - sample_id: ANNUAL-009
+    title: 已全额退款订单不得暂估
+    source_ref: 工作流 v2.0 §10.4
+    rule_ids: []
+    given: 订单已全额退款，原消费与退款均已确认
+    when: 年结暂估判断
+    expected:
+      shared: 净支出为 0，不生成暂估分录
+    check:
+      expect:
+        net_expense: 0
+        estimated_entry_count: 0
+      forbid: [mechanical_estimation_from_display_amount, refund_double_counted]
+    forbidden: 退款后又按订单金额暂估一笔支出
+    audit: 原消费、退款、分配勾稽一致
+
+  - sample_id: ANNUAL-010
+    title: 明显非本人承担金额不得暂估
+    source_ref: 工作流 v2.0 §10.4
+    rule_ids: [SHARED-002]
+    given: 订单金额明显不是本人实际承担（如他人代付且本人不承担）
+    when: 年结暂估判断
+    expected:
+      shared: 明确排除，不计本人支出
+    check:
+      expect:
+        event: {status: excluded}
+        entry_count: 0
+      forbid: [mechanical_estimation_from_display_amount]
+    forbidden: 按订单显示金额暂估为本人支出
+    audit: 排除依据保存

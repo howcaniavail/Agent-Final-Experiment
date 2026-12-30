@@ -1,0 +1,90 @@
+# 样本类别：历史 Markdown 导入（md_import）
+# 对应：工作流 v2.0 §13.2、开发计划 v2.0 M6
+category: md_import
+samples:
+
+  - sample_id: MD-001
+    title: 正常表格 MD 导入
+    source_ref: 工作流 v2.0 §13.2
+    rule_ids: []
+    given: samples/md_import/fixtures/transaction_table.md；标准流水 Markdown 表格（日期、商户、金额、分类齐全）
+    when: M6B 本地 stage 与只读 preview
+    expected:
+      shared: 原文件只读保存并记录哈希；候选记录带来源文件、标题、行范围、原始行文本；导入前输出数量/重复/错误/分类/金额及稳定 preview_hash；只暂存事务候选
+    check:
+      expect:
+        original_file_readonly: true
+        file_hash_recorded: true
+        preview_generated: true
+        candidate_has_source_location: true
+        preview_hash_stable: true
+        preview_db_writes: 0
+      forbid: [original_file_modified, import_without_preview, preview_writes_business_records]
+    forbidden: 修改原文件；跳过预览直接入账
+    audit: 每条记录可追溯到原文件行范围
+
+  - sample_id: MD-002
+    title: 非标准文本 MD
+    source_ref: 工作流 v2.0 §13.2
+    rule_ids: []
+    given: samples/md_import/fixtures/transaction_freeform.md；自由文本流水（日期格式不统一、缺分类、金额带备注）
+    when: 解析暂存
+    expected:
+      shared: 可解析字段进暂存区规范化；缺失和无法解析字段显式标记 unknown，不擅自补值
+    check:
+      expect:
+        unparsed_fields_marked_unknown: true
+        guessed_field_values: false
+      forbid: [guessed_field_values, unparsed_rows_dropped_silently]
+    forbidden: 按常识补造分类或金额；丢弃无法解析行而不登记
+    audit: 未解析字段与原因记录
+
+  - sample_id: MD-003
+    title: 重复月报只核对不再生成交易
+    source_ref: 工作流 v2.0 §13.2
+    rule_ids: []
+    given: samples/md_import/fixtures/monthly_report.md；同一月份月报 MD 被重复 stage
+    when: M6B 文档类型识别、暂存与重复 stage
+    expected:
+      shared: 月报汇总只保存期间/profile/外部总额供后续核对，不生成交易；重复 stage 复用 document/evidence/parse_run，不产生新候选
+    check:
+      expect:
+        monthly_report_used_for_reconciliation_only: true
+        new_events_from_report: 0
+      forbid: [transactions_from_summary_rows]
+    forbidden: 从月报汇总行生成交易事项
+    audit: 核对差异记录
+
+  - sample_id: MD-004
+    title: 错误行不阻断合法行
+    source_ref: 工作流 v2.0 §13.2、事项级隔离
+    rule_ids: []
+    given: samples/md_import/fixtures/transaction_errors.md；部分行日期非法、金额无法解析或方向不受支持
+    when: M6B 解析暂存
+    expected:
+      shared: 错误行登记并标记，不阻断其他合法记录暂存；parse_run 仍 succeeded；失败行不被静默丢弃
+    check:
+      expect:
+        error_rows_registered: true
+        valid_rows_imported: true
+      forbid: [whole_file_rejected, error_rows_dropped_silently]
+    forbidden: 整份文件失败；静默跳过错误行
+    audit: 错误行清单与原因
+
+  - sample_id: MD-005
+    title: 重复导入幂等
+    source_ref: 工作流 v2.0 §13.2、§14.1
+    rule_ids: []
+    given: samples/md_import/fixtures/transaction_table.md 连续 stage 两次；再用新 parser_version 从本地证据重放
+    when: M6B 重复 stage 与解析器重放
+    expected:
+      shared: 同 parser 复用 document/evidence/parse_run/records；新 parser 追加 run 并切换 active 暂存投影；旧终态与 committed 行不变；initialization 不进入普通 run_batch
+    check:
+      expect:
+        second_import_new_entries: 0
+        parser_replay_supported: true
+        active_run_scoped: true
+        old_terminal_payload_unchanged: true
+      forbid: [duplicate_entry_on_replay, parse_run_history_overwritten, active_preview_mixes_runs, initialization_enters_regular_batch]
+    forbidden: 重复导入产生重复事项/分录
+    audit: 导入批次、唯一键命中、解析器版本记录

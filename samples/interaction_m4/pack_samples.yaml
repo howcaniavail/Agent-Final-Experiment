@@ -1,0 +1,165 @@
+# ============================================================
+# M4-A 互动包、投递与可靠通知样本（PACK-001—012）
+# milestone_scope: M4-A
+# 权威来源：工作流 v2.0 §9.1/§9.2；M4 实施设计 0.10 §4—§8
+# ============================================================
+
+samples:
+
+  - sample_id: PACK-001
+    title: 四分区正确归属（新增/上月/更早/本月更早周次/通知）
+    source_ref: 工作流 v2.0 §9.1；M4 实施设计 0.10 §5.2
+    rule_ids: []
+    given: 本批首次投递问题、上月 origin_period 遗留、跨更早周期遗留、本月更早批次遗留、未通知的已兜底问题
+    when: build_interaction_pack
+    expected:
+      shared: 五类问题分别进入 new_this_batch / last_month_leftover / earlier_leftover / earlier_leftover / fallback_notifications
+    check:
+      expect: {interaction_pack_sections: 四分区归属正确}
+      forbid: [issue_in_two_sections, fifth_interaction_section]
+    forbidden: 同一问题出现在两个分区；出现第五个分区
+    audit: 投递审计含 batch_id/section/issue_version/pack_hash
+
+  - sample_id: PACK-002
+    title: 同一问题全局只出现一次
+    source_ref: 工作流 v2.0 §9.1
+    rule_ids: []
+    given: 多个不同状态问题同时存在
+    when: build_interaction_pack
+    expected: {shared: 全部包项 issue_id 无重复}
+    check:
+      expect: {issue_id_unique_across_sections: true}
+      forbid: [issue_in_two_sections]
+    forbidden: 同一问题同时列入遗留区和通知区
+    audit: pack_hash 可复算
+
+  - sample_id: PACK-003
+    title: 预览不消耗次数、不写状态
+    source_ref: M4 提示词 §3.1；M4 实施设计 0.10 §5.1
+    rule_ids: []
+    given: 已投递问题（attempt_count=1）
+    when: 连续两次 build_interaction_pack
+    expected: {shared: attempt_count 不变；无新增投递审计}
+    check:
+      expect: {attempt_count: 1}
+      forbid: [preview_consumes_attempt]
+    forbidden: 预览改变问题状态或计数
+    audit: 预览不产生 deliver_issue 审计
+
+  - sample_id: PACK-004
+    title: 同批同版本重复投递幂等
+    source_ref: M4 提示词 §四.3；M4 实施设计 0.10 §7.1
+    rule_ids: []
+    given: 本批已成功投递的问题
+    when: 同批次再次 deliver_interaction_pack
+    expected: {shared: attempt_count 不重复增加；第二次全部 skipped}
+    check:
+      expect: {attempt_count: 1}
+      forbid: [duplicate_delivery_count, duplicate_entry_on_replay]
+    forbidden: 同批重复投递重复计数
+    audit: 投递幂等键 (batch_id, issue_id, issue_version)
+
+  - sample_id: PACK-005
+    title: 问题新版本可再投递且不重置既有计数
+    source_ref: M4 审查修订 1；工作流 v2.0 §9.2（版本不延长绝对期限）
+    rule_ids: []
+    given: 校验失败 answered→open 形成 version=2（attempt_count 保持）
+    when: 下一批次投递
+    expected: {shared: version=2 正常投递；attempt_count 在既有值上递增，不重置}
+    check:
+      expect: {attempt_count: 2}
+      forbid: [grace_period_extended]
+    forbidden: 借版本变化重置次数或延长期限
+    audit: 新旧版本投递审计均可追溯
+
+  - sample_id: PACK-006
+    title: 第三次为最终重提，无第四次常规投递
+    source_ref: 工作流 v2.0 §9.2；M4 实施设计 0.10 §8
+    rule_ids: []
+    given: 事实未决问题（金额不明）连续三个批次无回答
+    when: 第四批次投递
+    expected: {shared: 第三次投递标记 final_ask；第四批不再投递，attempt_count 保持 3，问题进入到期集合}
+    check:
+      expect: {attempt_count: 3, final_ask_marked: true}
+      forbid: [fourth_routine_ask]
+    forbidden: 超过三次上限继续常规提问
+    audit: final_ask 投递审计 decision.final_ask=true
+
+  - sample_id: PACK-007
+    title: 未通知兜底不随后续批次或时间流逝消失
+    source_ref: M4 提示词 §3.2；M4 实施设计 0.10 §6
+    rule_ids: []
+    given: 分类兜底成功但通知未投递（notification_notified_at 为空）
+    when: 后续批次构建互动包
+    expected: {shared: 该问题持续出现在 fallback_notifications，直至成功通知}
+    check:
+      expect: {fallback_notifications_contains: true}
+      forbid: [notification_lost_on_replay]
+    forbidden: 兜底通知因时间窗口或批次更替永久漏掉
+    audit: 通知写入与投递同事务
+
+  - sample_id: PACK-008
+    title: 已通知问题不再进入常规提问区与通知区
+    source_ref: 工作流 v2.0 §9.1（已兜底只通知一次）
+    rule_ids: []
+    given: 兜底通知已在更早批次成功投递
+    when: 新批次构建互动包
+    expected: {shared: 该问题不出现在任何分区}
+    check:
+      expect: {issue_absent_from_pack: true}
+      forbid: [issue_in_two_sections]
+    forbidden: 已通知问题被重复通知或回到常规提问
+    audit: 通知幂等键 (batch_id, issue_id, fallback_version)
+
+  - sample_id: PACK-009
+    title: 当前批次重放重建相同分区与通知
+    source_ref: M4 提示词 §十 M4-A.8
+    rule_ids: []
+    given: 通知已在批次 B 投递
+    when: 重放批次 B 的投递
+    expected: {shared: 通知项仍可重建（notification_batch_key=B），但写入跳过、审计不重复}
+    check:
+      expect: {notification_notified_at: "{unchanged: true}"}
+      forbid: [duplicate_delivery_count, notification_lost_on_replay]
+    forbidden: 重放改变通知状态或重复审计
+    audit: 重放命中投递守卫 skipped
+
+  - sample_id: PACK-010
+    title: 再次兜底产生新通知版本且历史保留
+    source_ref: M4 提示词 §3.2.6；M4 实施设计 0.10 §6
+    rule_ids: []
+    given: 已通知的兜底（fallback_version=1），随后形成新兜底版本（fallback_version=2，未通知）
+    when: 新批次投递
+    expected: {shared: 新版本通知正常投递；两个版本的投递审计均存在}
+    check:
+      expect: {fallback_version: 2}
+      forbid: [notification_lost_on_replay]
+    forbidden: 新兜底版本复用旧通知状态
+    audit: fv=1 与 fv=2 的通知审计均保留
+
+  - sample_id: PACK-011
+    title: 无 deadline 不虚构宽限；旧批次 as_of_at 显式未知
+    source_ref: M4 提示词 §3.1；M4 审查修订 1
+    rule_ids: []
+    given: 无 deadline 的问题；checkpoint 无 as_of_at 的旧批次（有创建审计）
+    when: build_interaction_pack
+    expected:
+      shared: 无 deadline → grace_status=not_in_monthly_close 且 remaining_grace=null；旧批次 → grace_status=unknown 且 remaining_grace=null
+    check:
+      expect: {grace_status: not_in_monthly_close, remaining_grace: null}
+      forbid: [grace_period_extended]
+    forbidden: 用当前时间伪装批次创建时间计算宽限
+    audit: 旧批次时间基准缺失有显式标记
+
+  - sample_id: PACK-012
+    title: 预算耗尽的重开问题经最终处置投递立即兜底，不永久等待
+    source_ref: 用户 2026-12-29 终审衔接规则；M4 实施设计 0.10 §7.1
+    rule_ids: []
+    given: 预算耗尽（attempt_count=3）的 open 问题（重开形态）
+    when: 批次投递与入账
+    expected: {shared: 不计数的最终处置投递完成 open→pending（不产生第四次常规提问），同批兜底成功，后续批次形成通知}
+    check:
+      expect: {attempt_count: 3, issue_status: deferred}
+      forbid: [fourth_routine_ask, deferred_without_fallback_write]
+    forbidden: 已耗尽预算问题被第四次常规提问或永久滞留 open/pending
+    audit: 最终处置投递审计 result=final_disposition 且 counted=false

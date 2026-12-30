@@ -1,0 +1,71 @@
+# 样本类别：M3 最终最小垂直验收（vertical_m3）
+# milestone_scope: M3 最终验收（M3-A/B/C/D 全部完成后启用）
+# 对应：M3 提示词 §五 最终最小垂直验收；M3 实施设计 0.10 §14
+category: vertical_m3
+samples:
+
+  - sample_id: VERT-001
+    title: 原始证据到正式分录的完整可信链
+    source_ref: M3 提示词 §五 最终最小垂直验收
+    rule_ids: [SHARED-003]
+    given: 模拟淘宝订单 100.00 元原始 JSON＋模拟灵光支付 98.00 元原始 JSON（merchant_order_no 精确指向订单，账户作用域唯一）
+    when: 采集→解析→关联→分类→入账→重放
+    expected:
+      shared: 一个 EconomicEvent（matched_high_confidence）；实付 98.00 元正式分录；差额查询 2.00 元不解释为优惠；同证据重放不新增观察/事项/分录；跨格式证据凭稳定身份仍归属同一观察/事项
+    check:
+      expect:
+        event_count: 1
+        entry: {amount_minor: 9800}
+        discrepancy: {difference_minor: 200, status: computed}
+        replay_duplicates: 0
+      forbid: [display_amount_posted, discrepancy_explained_as_discount, duplicate_entry_on_replay, new_event_from_format_change]
+    forbidden: 任何环节重复生成或按显示金额入账
+    audit: 证据→parse_run→观察→事项→分录全链可追溯
+
+  - sample_id: VERT-002
+    title: 无先例事项的集中提问与本笔先例
+    source_ref: M3 提示词 §五 最终最小垂直验收
+    rule_ids: []
+    given: 规则未命中的新商户事项
+    when: 分类与回答
+    expected:
+      shared: 规则未命中→集中问题→只确认本笔→保存 single_event 先例→注册表无新规则
+    check:
+      expect:
+        precedent: {scope: single_event}
+        longterm_rule_created: false
+      forbid: [single_answer_generalized_to_rule]
+    forbidden: 一次回答泛化为长期规则或场景先例
+    audit: 先例来源问题与回答版本留痕
+
+  - sample_id: VERT-003
+    title: 先例冲突不自动任选、不静默丢弃
+    source_ref: CLASS-INT-002 / M3 提示词 §五
+    rule_ids: []
+    given: 两条有效场景先例目标不同
+    when: 先例匹配
+    expected:
+      shared: precedent_conflict 问题；不任选；不静默丢弃任何先例
+    check:
+      expect:
+        issue_created: {type: precedent_conflict}
+        auto_selected: false
+      forbid: [auto_pick_one_precedent, silent_overwrite_precedent, silent_drop]
+    forbidden: 静默任选或丢弃先例
+    audit: 冲突双方留痕
+
+  - sample_id: VERT-004
+    title: 来源缺口不记为零支出、不静默丢弃
+    source_ref: 工作流 v2.0 §2 不变量 1 / M3 提示词 §五
+    rule_ids: []
+    given: 已声明来源出现 open 缺口；另一来源正常
+    when: 批次与补证派生
+    expected:
+      shared: 缺口生成准确区间的定向补证；无关平台事项照常入账；缺口不记为零支出
+    check:
+      expect:
+        gap_supplement_created: true
+        unrelated_posted: true
+      forbid: [gap_recorded_as_zero_expense, silent_drop, batch_failed_by_source_exception]
+    forbidden: 缺口被当作零支出或静默丢弃
+    audit: 缺口与补证关联留痕

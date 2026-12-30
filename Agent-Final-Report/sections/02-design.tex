@@ -1,0 +1,97 @@
+\section{智能体设计与实现}
+
+\subsection{需求分析}
+
+系统用户是需要定期汇总个人支出、核对订单与支付记录并生成周期报告的个人用户。输入包括模拟或真实平台响应、本地图片、历史 Markdown 和用户反馈；输出包括证据索引、标准观察、经济事项、正式分录、补证问题、审计记录及周月年报告。表~\ref{tab:requirements}将主要需求转化为可验证条件。
+
+\begin{table}[H]\centering\small
+\caption{主要需求与验证条件}\label{tab:requirements}
+\begin{tabularx}{\linewidth}{@{}lYY@{}}
+\toprule
+需求 & 系统行为 & 可验证条件\\\midrule
+多源证据 & 保存订单、支付、图片和 MD 的原始证据及哈希 & 数据库记录可追溯到证据位置，源文件不被修改\\
+去重核账 & 区分观察、经济事项和正式分录 & 重放零新增分录；同商户同额真实重复不被误合并\\
+条件互动 & 只针对缺失或冲突信息提问，限制无进展重试 & 达到上限后进入明确兜底，不无限等待\\
+自动入账 & 由确定性事务、唯一约束和状态机完成 & 崩溃或重复触发后可恢复，失败不伪装成零支出\\
+退款报告 & 退款追加调整，周月年报告从分录派生 & 跨期退款不改写原封存快照，报告可勾稽\\
+双配置 & 课程与个人规则通过配置隔离 & 同一输入的身份一致，分类和展示不串用规则\\
+安全边界 & 外部文本只作数据，工具参数经过 Schema 校验 & 注入文本不执行，未授权工具和非法参数无副作用\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{系统总体架构}
+
+图~\ref{fig:arch}展示实际模块关系。适配器只负责取得原始结果，解析器只生成候选和标准观察；证据保存、完整性校验、核账、分类、入账和报告由本地服务依次完成。状态与审计贯穿整个流程。
+
+\begin{figure}[H]\centering
+\begin{tikzpicture}[every node/.style={font=\small},box/.style={draw=ink,fill=blue!3,minimum height=9mm,text width=118mm,align=center},arr/.style={-{Stealth},draw=ink,thick}]
+\node[box](a) at (0,0){订单／支付适配器、图片与历史 Markdown 输入};
+\node[box](b) at (0,-1.35){受限解析器：字段候选、置信度、警告、来源定位};
+\node[box](c) at (0,-2.70){原始证据库＋结构化校验＋双游标与覆盖缺口};
+\node[box](d) at (0,-4.05){去重核账→分类与有限互动→确定性入账／退款／报告};
+\node[box](e) at (0,-5.40){SQLite：状态机、唯一约束、审计与恢复；本地文件：原始证据};
+\draw[arr](a)--(b);\draw[arr](b)--(c);\draw[arr](c)--(d);\draw[arr](d)--(e);
+\end{tikzpicture}
+\caption{多源证据记账智能体总体架构}\label{fig:arch}
+\end{figure}
+
+智能体层通过授权工具调用批次、互动包、反馈和只读查询服务，不暴露通用 SQL、任意文件写入或直接正式入账能力。ReAct 为规划与行动交替组织提供了设计参考\cite{yao2023react}，但当前本地测试使用固定动作的 ScriptedPlanner，本地规划器尚未接入真实 LLM；灵光只作为外部支付查询工具，因此不将其查询结果表述为本地真实模型自主规划能力。
+
+\subsection{核心技术与功能实现}
+
+\subsubsection{结构化输出与版本化解析}
+
+订单和支付记录经过 Pydantic 等 Schema 校验，金额使用整数分，时间区间采用左闭右开。解析结果保留字段来源、置信度、警告和原始定位。每次解析绑定 \texttt{parser\_version}；修复解析器后追加新的解析运行，不覆盖旧终态。历史 Markdown 的 \texttt{record\_key} 只由原文件的行范围和原文生成，避免展示字段变化破坏记录身份。
+
+\subsubsection{真实平台隔离适配与完整性门禁}
+
+淘宝隔离适配器通过本机 WebBridge 复用用户已登录的浏览器，不读取或导出 Cookie。生产 transport 写入请求起止日期后，只有在回读值一致、页面加载结束且订单卡指纹变化或页号重置时才继续；翻页同样需要目标页号和内容变化证据。适配器抽取当前页全部订单卡，不以“前几条”代替完整页面，并逐页检查游标、页码、加载状态和卡片字段。对于已声明筛选生效的结果，任何区间外订单都会使整批失败；只有明确的空结果文案才能形成空区间声明。上述控制流已由合成页面和 fake \texttt{\_call} 测试覆盖，但真实筛选与分页仍须单独验收。
+
+灵光隔离适配器把支付查询分为提交和取答两个阶段。首次提交前将本地请求标识、上游会话和查询标识写入私有 sidecar；网络超时、待确认或取答失败后只能恢复原 \texttt{query\_id}，不得因更换本地运行标识而重新提问。固定查询模板要求返回区间、七列明细、笔数和合计，专用解析器再校验时区、逐行区间、金额精度、显式空声明以及笔数与合计勾稽。上游警告默认阻断；实测确认的 \texttt{turn/cot/start} 与 \texttt{turn/cot/finish} 仅移入 \texttt{explained\_warnings} 留痕，其他未知或混合事件仍然失败。文本内部自洽仍不能证明上游绝无漏笔，因此真实结果还需与已知区间或双轨记录核对。
+
+两类真实验证统一使用一次性私有运行器，原始 capture 和 sidecar 仅写入 \texttt{local-private/validation/}，不连接正式数据库、游标或账本，公开输出只含脱敏元数据与证据哈希。当前共享注册和 CLI 装配尚未完成，隔离代码通过测试不等于真实平台已经接入主流程。
+
+\subsubsection{授权工具调用与持久状态}
+
+工具层使用输入、输出 Schema 和权限声明。调用前先拒绝未授权工具及非法参数，调用后再校验输出并写审计。批次、查询、问题、经济事项和周期分别维护状态；SQLite 事务、唯一约束和检查点共同支持重放、故障恢复与并发幂等。正式分录不依赖模型临时判断。
+
+\subsubsection{条件互动与有限尝试}
+
+只有金额、消费属性、分类或重复关系不明确时，系统才生成对应问题。互动包按本周、上月和更早周期组织遗留事项；同一问题在初次提问后最多重提两次。仅分类不明时可以按配置兜底，金额或交易真实性不明时不得伪装成确定支出。单笔异常默认只阻断关联事项，其他确定事项继续入账。
+
+\subsubsection{追加式调整与报告勾稽}
+
+原消费分录不可变，退款形成独立事项和抵减／调整分录。月结设置最终宽限，封存后保留原始快照；新证据通过追加调整和最新分析视图反映。年结对仍未解决的已知事项生成最终处置包，避免长期无反馈造成永久遗漏。
+
+\begin{table}[H]\centering\small
+\caption{主要模块与本人工作}\label{tab:reuse}
+\begin{tabularx}{\linewidth}{@{}llY@{}}
+\toprule
+模块或路径 & 来源 & 实现与调整工作\\\midrule
+\texttt{src/bookkeeper/agent/} & 本项目实现 & 授权工具 Schema、调用守卫和本地 ScriptedPlanner\\
+\texttt{src/bookkeeper/services/} & 本项目实现 & 采集恢复、核账、互动、入账、退款、报告与导入服务\\
+\texttt{adapters/taobao\_webbridge.py} & 本项目实现 & 淘宝筛选、分页、订单卡抽取、完整性门禁与私有审计\\
+\texttt{adapters/lingguang\_cli.py} & 本项目实现 & 灵光两阶段查询、sidecar 防重、固定模板与安全异常映射\\
+\texttt{src/bookkeeper/storage/} & 本项目实现 & SQLite 迁移、事务、唯一约束和状态持久化\\
+\texttt{rules/、spec/、samples/} & 本项目设计 & 双配置规则、字段契约、合成样本与覆盖矩阵\\
+\texttt{历史参考/} & 历史探针材料 & 仅参考页面结构；不直接导入正式模块，不沿用明文登录态备份\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+下面的核心逻辑摘录自\texttt{src/bookkeeper/agent/tools.py}（为控制篇幅简化异常文本），体现工具调用的前置校验和输出合同检查：
+
+\begin{lstlisting}[basicstyle=\footnotesize\ttfamily]
+def call_tool(conn, registry, name, args=None):
+    if not isinstance(name, str): raise ToolError("invalid name")
+    spec = TOOLS.get(name)
+    if spec is None: raise ToolError("unauthorized tool")
+    payload = spec.input_model.model_validate(args or {})
+    result = spec.invoke(conn, registry, payload)
+    spec.output_model.model_validate(result)
+    audit(conn, action="agent_tool", result=f"{name}:ok")
+    return result
+\end{lstlisting}
+
+该实现将未授权调用阻挡在业务服务之前；真实错误信息在正式代码中使用稳定机器可读形式，避免把原始输入或敏感内容拼入普通日志。

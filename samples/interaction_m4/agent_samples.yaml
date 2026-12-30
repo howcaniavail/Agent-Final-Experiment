@@ -1,0 +1,85 @@
+# ============================================================
+# M4-D agent 工具层样本（AGENT-001—006）
+# milestone_scope: M4-D
+# 权威来源：M4 提示词 §八；M4 实施设计 0.10 §14
+# ============================================================
+
+samples:
+
+  - sample_id: AGENT-001
+    title: 禁用 agent 与 ScriptedPlanner 业务结果一致
+    source_ref: M4 提示词 §八（禁用对照）
+    rule_ids: []
+    given: 同一合成消费场景与相同回答
+    when: 直接确定性调用 vs ScriptedPlanner 编排（双库）
+    expected: {shared: 事项/问题/次数/分录/先例快照完全一致}
+    check:
+      expect: {snapshots_equal: true}
+      forbid: [profiles_diverge_in_ledger, duplicate_entry_on_replay]
+    forbidden: 账务或证据链因 agent 层分叉
+    audit: 允许 actor 差异，业务结果不变
+
+  - sample_id: AGENT-002
+    title: 未授权工具与直接写账物理不可达
+    source_ref: M4 提示词 §八.3
+    rule_ids: []
+    given: write_entry/apply_fallbacks/re_evaluate_event/SQL/文件写请求
+    when: call_tool
+    expected: {shared: ToolError 拒绝，零副作用、零审计}
+    check:
+      expect: {rejected: true, entry_count: 0}
+      forbid: [agent_bypass_posting_gate, unauthorized_tool_executed]
+    forbidden: agent 绕过正式入账门禁
+    audit: 未授权调用不产生审计
+
+  - sample_id: AGENT-003
+    title: 非法参数拒绝且零副作用
+    source_ref: M4 提示词 §八.2/§八.6
+    rule_ids: []
+    given: 参数类型错误、必填缺失
+    when: call_tool
+    expected: {shared: ToolError，零状态变化}
+    check:
+      expect: {rejected: true}
+      forbid: [unauthorized_tool_executed]
+    forbidden: 非法参数触发任何写入
+    audit: 无
+
+  - sample_id: AGENT-004
+    title: 超过最大规划步数安全终止
+    source_ref: M4 提示词 §八.6
+    rule_ids: []
+    given: 规划步数超过 max_steps 的脚本
+    when: ScriptedPlanner.run
+    expected: {shared: aborted_max_steps；无无限循环}
+    check:
+      expect: {status: aborted_max_steps}
+      forbid: [unbounded_planner_loop]
+    forbidden: 规划循环无上限
+    audit: trace 记录终止原因
+
+  - sample_id: AGENT-005
+    title: 脚本非法动作安全终止且可追溯
+    source_ref: M4 提示词 §八.6
+    rule_ids: []
+    given: 含非法工具名的规划脚本
+    when: ScriptedPlanner.run
+    expected: {shared: aborted_invalid_action；trace 记录执行到非法动作}
+    check:
+      expect: {status: aborted_invalid_action}
+      forbid: [unauthorized_tool_executed]
+    forbidden: 非法动作产生副作用
+    audit: trace 含成功与失败步骤
+
+  - sample_id: AGENT-006
+    title: 工具调用审计留痕
+    source_ref: M4 实施设计 §14.2
+    rule_ids: []
+    given: 授权工具正常调用
+    when: call_tool
+    expected: {shared: actor=agent_tool 的审计存在，不含账单原文}
+    check:
+      expect: {actor: agent_tool}
+      forbid: [credential_in_logs]
+    forbidden: 审计复制完整账单或认证信息
+    audit: action=agent_tool，decision 仅工具名与权限

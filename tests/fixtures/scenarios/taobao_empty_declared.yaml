@@ -1,0 +1,7 @@
+# 场景：合法空订单区间（明确声明无记录，不是查询失败）
+orders:
+  - range: ["2026-12-01", "2026-12-15"]
+    response:
+      declared_count: 0
+      empty_declared: true
+      records: []

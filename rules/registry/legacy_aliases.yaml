@@ -1,0 +1,64 @@
+# ============================================================
+# 旧规则编号别名对照表 —— M0 基线
+# 版本：1.0.0  基线日期：2026-12-28
+# 背景：rules-R01-R17.md（原版，17 条，个人用）与
+#   rules-R01-R17_清洗后.md（清洗版，13 条，课程用）编号错位、
+#   同号不同义（例：orig R13=猫超卡0元单，clean R13=退款）。
+# 2026-12-28 用户确认：清洗版用于课程实验，原版用于个人真实
+#   使用。两份旧文件保留不删除；任何引用必须通过本表解析，
+#   禁止按编号直接混用。
+# ============================================================
+
+version: "1.0.0"
+baseline_date: "2026-12-28"
+
+collision_warning: |
+  legacy_orig_R04..R17 与 legacy_clean_R04..R13 编号重叠但内容不同。
+  遇到无来源前缀的“R01–R17”引用时，必须先确认出自哪份文件，
+  再经本表映射到唯一 rule_id。
+
+aliases:
+  # ---- 原版 rules-R01-R17.md → personal 注册表 ----
+  legacy_orig_R01: {maps_to: PERSONAL-001, source_file: rules-R01-R17.md, content: 衣物鞋帽→购物；床品→日用}
+  legacy_orig_R02: {maps_to: PERSONAL-002, source_file: rules-R01-R17.md, content: 个人护理等→日用}
+  legacy_orig_R03: {maps_to: PERSONAL-003, source_file: rules-R01-R17.md, content: 教育类→教育投资（原文“教育-孩子”）}
+  legacy_orig_R04: {maps_to: PERSONAL-004, source_file: rules-R01-R17.md, content: 水电煤→具名住房行}
+  legacy_orig_R05: {maps_to: PERSONAL-005, source_file: rules-R01-R17.md, content: 物业费→具名住房行}
+  legacy_orig_R06: {maps_to: PERSONAL-006, source_file: rules-R01-R17.md, content: 饮食/超市采买→伙食费}
+  legacy_orig_R07: {maps_to: PERSONAL-007, source_file: rules-R01-R17.md, content: 医疗→医疗健康}
+  legacy_orig_R08: {maps_to: PERSONAL-008, source_file: rules-R01-R17.md, content: 打车/加油等→交通}
+  legacy_orig_R09: {maps_to: PERSONAL-009, source_file: rules-R01-R17.md, content: 鲜花/门票等→娱乐}
+  legacy_orig_R10: {maps_to: PERSONAL-010, source_file: rules-R01-R17.md, content: 公益捐款→慈善}
+  legacy_orig_R11: {maps_to: PERSONAL-011, source_file: rules-R01-R17.md, content: 党费→备用金（个人特有）}
+  legacy_orig_R12: {maps_to: PERSONAL-012, source_file: rules-R01-R17.md, content: 扫码转账个人→先问性质}
+  legacy_orig_R13: {maps_to: PERSONAL-013, source_file: rules-R01-R17.md, content: 猫超卡/购物金0元单→单品实扣入账}
+  legacy_orig_R14: {maps_to: PERSONAL-014, source_file: rules-R01-R17.md, content: 投资划转不计支出；理财收益→收入}
+  legacy_orig_R15: {maps_to: PERSONAL-015, source_file: rules-R01-R17.md, content: 余额宝收益±0.02忽略（个人特有）}
+  legacy_orig_R16: {maps_to: PERSONAL-016, source_file: rules-R01-R17.md, content: 以实扣为准}
+  legacy_orig_R17: {maps_to: PERSONAL-017, source_file: rules-R01-R17.md, content: 退款展示（存钱金额区）}
+
+  # ---- 清洗版 rules-R01-R17_清洗后.md → course 注册表 ----
+  legacy_clean_R01: {maps_to: COURSE-001, source_file: rules-R01-R17_清洗后.md, content: 衣物鞋帽→购物；床品→日用}
+  legacy_clean_R02: {maps_to: COURSE-002, source_file: rules-R01-R17_清洗后.md, content: 个人护理等→日用}
+  legacy_clean_R03: {maps_to: COURSE-003, source_file: rules-R01-R17_清洗后.md, content: 教育类→教育投资}
+  legacy_clean_R04: {maps_to: COURSE-004, source_file: rules-R01-R17_清洗后.md, content: 水电煤/物业费→住房（合并原R04+R05）}
+  legacy_clean_R05: {maps_to: COURSE-005, source_file: rules-R01-R17_清洗后.md, content: 饮食/超市采买→伙食费}
+  legacy_clean_R06: {maps_to: COURSE-006, source_file: rules-R01-R17_清洗后.md, content: 医疗→医疗健康}
+  legacy_clean_R07: {maps_to: COURSE-007, source_file: rules-R01-R17_清洗后.md, content: 打车/加油等→交通}
+  legacy_clean_R08: {maps_to: COURSE-008, source_file: rules-R01-R17_清洗后.md, content: 鲜花/门票等→娱乐}
+  legacy_clean_R09: {maps_to: COURSE-009, source_file: rules-R01-R17_清洗后.md, content: 公益捐款→慈善}
+  legacy_clean_R10: {maps_to: COURSE-010, source_file: rules-R01-R17_清洗后.md, content: 扫码转账个人→先问性质}
+  legacy_clean_R11: {maps_to: COURSE-011, source_file: rules-R01-R17_清洗后.md, content: 投资划转不计支出}
+  legacy_clean_R12: {maps_to: COURSE-012, source_file: rules-R01-R17_清洗后.md, content: 以实扣为准}
+  legacy_clean_R13: {maps_to: COURSE-013, source_file: rules-R01-R17_清洗后.md, content: 退款展示（课程版）}
+
+  # ---- 差异台账已确认差异 → 注册表条目 ----
+  D001: {maps_to: [COURSE 兜底目标 SYS-UNCLASSIFIED-EXPENSE, PERSONAL 兜底目标 PE-RESERVE], source_file: 个人应用与课程实验逻辑差异.md}
+  D002: {maps_to: [COURSE-014, PERSONAL-013], source_file: 个人应用与课程实验逻辑差异.md}
+  D003: {maps_to: [COURSE-013, PERSONAL-017], source_file: 个人应用与课程实验逻辑差异.md}
+
+  # ---- 清洗版删除、仅个人保留的规则 ----
+  personal_only:
+    - {legacy: legacy_orig_R11, rule_id: PERSONAL-011, note: 党费→备用金}
+    - {legacy: legacy_orig_R13, rule_id: PERSONAL-013, note: 猫超卡/购物金 0 元单}
+    - {legacy: legacy_orig_R15, rule_id: PERSONAL-015, note: 余额宝收益±0.02忽略}

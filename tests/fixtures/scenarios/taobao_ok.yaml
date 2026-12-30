@@ -1,0 +1,11 @@
+# 场景：淘宝正常订单采集（M2 模拟适配器夹具）
+orders:
+  - range: ["2026-12-01", "2026-12-15"]
+    response:
+      declared_count: 1
+      records:
+        - order_id: order-1
+          merchant: 沃尔玛
+          product: 超市采买
+          ordered_at: "2026-12-10T10:00:00+08:00"
+          display_amount_minor: 5000

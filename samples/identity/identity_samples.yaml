@@ -1,0 +1,100 @@
+# 样本类别：身份与金额（identity）
+# 对应：工作流 v2.0 §14.1、开发计划 v2.0 §6 M0 必测样本
+category: identity
+samples:
+
+  - sample_id: IDENTITY-001
+    title: 同商户、同时间、同金额的两笔真实消费
+    source_ref: 开发计划 v2.0 §6 必测样本 / 工作流 v2.0 §4.2
+    rule_ids: []
+    given: 两条支付宝支付观察，商户、支付时间（同一分钟）、金额完全相同，但平台交易号不同
+    when: 来源内去重与经济事项生成
+    expected:
+      shared: 生成两个独立 EconomicEvent，各形成一条正式分录；duplicate_status=confirmed_not_duplicate
+    check:
+      expect:
+        event_count: 2
+        entry_count: 2
+        events: [{duplicate_status: confirmed_not_duplicate}, {duplicate_status: confirmed_not_duplicate}]
+      forbid: [real_duplicates_merged, fuzzy_match_auto_merge]
+    forbidden: 合并为一个事项；丢弃其中一笔；仅以“商户+时间+金额”判重
+    audit: 两条观察的平台交易号均保留并可追溯
+
+  - sample_id: IDENTITY-002
+    title: 完全重复图片与近似图片
+    source_ref: 工作流 v2.0 §8.2 L1
+    rule_ids: []
+    given: 图片 A 与原图字节完全相同（SHA-256 相同）；图片 B 为同一账单不同亮度截图（dHash 近似、SHA-256 不同）
+    when: 图片层核查
+    expected:
+      shared: A 识别为完全重复文件，不产生新观察；B 只生成疑似重复候选，等待确定性字段或人工确认
+    check:
+      expect:
+        exact_duplicate_new_observations: 0
+        suspected_candidate_created: true
+        auto_merged: false
+      forbid: [dhash_auto_delete, fuzzy_match_auto_merge]
+    forbidden: 因 dHash 近似自动删除或合并 B；把 dHash 当作删除依据
+    audit: 候选关系与最终处置均留痕
+
+  - sample_id: IDENTITY-003
+    title: 响应格式变化后的同一支付响应
+    source_ref: 工作流 v2.0 §4.2（不同响应格式也可以是同一笔交易）
+    rule_ids: []
+    given: 同一查询区间两次取得同一笔支付记录，第二次灵光导出格式变化（列名/顺序不同），response_hash 不同
+    when: 重放与观察去重
+    expected:
+      shared: 按平台交易身份识别为同一观察/同一事项，不生成新经济事项
+    check:
+      expect:
+        event_count: 1
+      forbid: [response_hash_as_identity, new_event_from_format_change]
+    forbidden: 因 response_hash 不同而新建事项；把 response_hash 当作交易唯一身份
+    audit: 两份原始证据均保存，解析器版本各自记录
+
+  - sample_id: IDENTITY-004
+    title: 订单 100 元、支付 98 元
+    source_ref: 工作流 v2.0 §8.3
+    rule_ids: [SHARED-003, COURSE-012, PERSONAL-016]
+    given: 淘宝订单显示金额 100.00 元，支付宝实付 98.00 元，高置信一对一关联
+    when: 跨源核账与入账
+    expected:
+      shared: 正式支出以实付 98.00 元入账；差额 2.00 元单独保存，不解释为优惠
+    check:
+      expect:
+        entry: {amount_minor: 9800, amount_status: confirmed}
+        discrepancy_saved: {display_amount_minor: 10000, paid_amount_minor: 9800}
+      forbid: [display_amount_posted, discrepancy_explained_as_discount]
+    forbidden: 按 100.00 入账；把 2 元差额自动记为优惠/代金券
+    audit: 采用字段（实付）记录证据来源、原因、规则版本
+
+  - sample_id: IDENTITY-005
+    title: 金额精度汇总
+    source_ref: 工作流 v2.0 §4.5
+    rule_ids: []
+    given: 多笔含分金额（如 0.10、0.20、33.33 元）的流水
+    when: 周期汇总
+    expected:
+      shared: 以整数分汇总，结果精确无浮点误差
+    check:
+      expect:
+        summary_exact: true
+      forbid: [binary_float_summation]
+    forbidden: 使用二进制浮点直接累加产生 0.30000000000000004 类误差
+    audit: 汇总口径与分录逐项可勾稽
+
+  - sample_id: IDENTITY-006
+    title: 重叠区间重复采集的订单观察去重
+    source_ref: 开发计划 v2.0 §6 必测样本 / 工作流 v2.0 §7.2、§7.7
+    rule_ids: []
+    given: 淘宝采集区间 [12-01, 12-21) 完成后，因缺口补采再次采集重叠区间 [12-10, 12-25)；两批观察含相同平台订单号
+    when: 重叠采集与观察去重
+    expected:
+      shared: 按来源观察身份（平台+账户+稳定订单号）去重；重叠部分不生成新观察与新事项；仅 12-21—12-24 新增部分产生新观察
+    check:
+      expect:
+        duplicate_observations_created: 0
+        new_events_only_for_new_orders: true
+      forbid: [overlap_creates_new_events, skip_entire_range_as_collected]
+    forbidden: 重叠部分重复生成事项；锚点未找到时把全部历史当新记录或直接跳过
+    audit: 重叠区间、去重命中依据（平台订单号）记录

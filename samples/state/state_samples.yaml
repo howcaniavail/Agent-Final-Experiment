@@ -1,0 +1,139 @@
+# 样本类别：状态（state）
+# 对应：工作流 v2.0 §5.3、§9.2、§9.3；state_machines.yaml
+# check 块为 M1 通用运行器的机器可判定断言；forbid 标签语义见 samples/README.md
+category: state
+samples:
+
+  - sample_id: STATE-001
+    title: 用户无关回答，本问题保持 pending
+    source_ref: 工作流 v2.0 §5.3、§9.2
+    rule_ids: [COURSE-015, PERSONAL-020]
+    given: 问题 Q1 处于 pending；用户本批只回答了其他问题
+    when: 互动反馈处理
+    expected:
+      shared: Q1 保持 pending，no_progress_count+1，记录无进展
+    check:
+      expect:
+        issue: {id: Q1, status: pending, no_progress_count: 1}
+      forbid: [issue_premature_answered, issue_premature_resolved]
+    forbidden: 把 Q1 标记 answered 或 resolved；因一次互动包回复就推进 Q1
+    audit: 无进展次数与互动包批次对应
+
+  - sample_id: STATE-002
+    title: 三次上限后兜底成功进入 deferred
+    source_ref: 工作流 v2.0 §9.2、§9.3
+    rule_ids: [COURSE-015, PERSONAL-020]
+    given: 分类问题 Q2 已初次提问＋2 次重提，均无有效回答；消费真实性与金额已确定
+    when: 达到互动上限
+    expected:
+      course: 兜底写入“待分类支出”，classification_status=provisional，Q2 → deferred，不再常规追问
+      personal: 兜底写入“备用金”，保留暂记标记与原商户/原问题编号，Q2 → deferred
+    check:
+      expect:
+        issue: {id: Q2, status: deferred, attempt_count: 3}
+        event: {classification_status: provisional, status: posted}
+        course:  {entry: {category_id: SYS-UNCLASSIFIED-EXPENSE}}
+        personal: {entry: {category_id: PE-RESERVE}}
+      forbid: [fourth_routine_ask, deferred_without_fallback_write, fallback_on_uncertain_fact]
+    forbidden: 第四次常规追问；兜底未写入就置 deferred；借分类兜底处理金额/消费性质不明事项
+    audit: 兜底原因、采用值、规则版本、原问题编号完整
+
+  - sample_id: STATE-003
+    title: 兜底写入失败不得进入 deferred
+    source_ref: 工作流 v2.0 §5.3、§12.4
+    rule_ids: []
+    given: 同 STATE-002，但兜底分录写入时数据库约束失败
+    when: 兜底动作执行
+    expected:
+      shared: Q2 不进入 deferred；创建 L4 技术异常；暂停相关正式写入并恢复
+    check:
+      expect:
+        issue: {id: Q2, status: pending}
+        exception: {level: L4, blocking: true}
+      forbid: [deferred_without_fallback_write]
+    forbidden: 忽略写入失败直接置 deferred
+    audit: 失败原因、异常等级、恢复动作留痕
+
+  - sample_id: STATE-004
+    title: answered 不等于 resolved
+    source_ref: 工作流 v2.0 §5.3、不变量 8
+    rule_ids: []
+    given: Q3 收到用户回答，但回答内容未通过校验（与证据矛盾）
+    when: 回答校验
+    expected:
+      shared: 校验不通过且仍需补充 → Q3 形成问题新版本回到 open（version+1）；不得进入 resolved
+    check:
+      expect:
+        issue: {id: Q3, status: open, version: 2}
+      forbid: [pending_to_resolved_direct, answered_to_resolved_unvalidated]
+    forbidden: pending → resolved 直达；answered 未经校验直接 resolved；“保持 answered”不作为终态预期
+    audit: 校验不通过原因记录
+
+  - sample_id: STATE-005
+    title: 月结 7 天宽限期跨一次周记账
+    source_ref: 开发计划 v2.0 §6 必测样本 / 工作流 v2.0 §9.2
+    rule_ids: [COURSE-015, PERSONAL-020]
+    given: 11 月月结遗留问题处于 7 天宽限内，期间运行了一次周六周批次
+    when: 宽限期内周互动
+    expected:
+      shared: 周互动包分区正确：上月遗留问题（注明原周期、剩余宽限、提问次数、兜底后果）与本周新增问题分列；宽限到期即执行兜底或封存，不因未满三次继续等
+    check:
+      expect:
+        interaction_pack_sections: [本周新增问题, 上月月结遗留问题, 更早周期遗留问题, 已兜底事项通知]
+        issue_unique_section: true
+      forbid: [issue_in_two_sections, grace_period_extended]
+    forbidden: 同一问题出现在两个分区；宽限期无限延长
+    audit: 互动包分区与问题账龄可核对
+
+  - sample_id: STATE-006
+    title: 新证据重开已兜底问题
+    source_ref: 工作流 v2.0 §5.3、§9.2
+    rule_ids: []
+    given: Q4 已 deferred（分类兜底为待分类支出/备用金），用户随后提供分类信息
+    when: 问题重开
+    expected:
+      shared: Q4 → open（新版本）；重分类通过分类调整分录与 latest_analysis 反映；已封存周期不原地改写
+    check:
+      expect:
+        issue: {id: Q4, status: open, version: 2}
+        entry: {entry_type: reclass_adjustment, adjustment_version: 1}
+        sealed_report: {unchanged: true}
+      forbid: [rewrite_sealed_report, auto_longterm_rule_from_reopen]
+    forbidden: 直接改原分录分类；重开后自动形成“该商户永久归某类目”的长期规则
+    audit: 重开原因、调整分录、视图差异披露
+
+  - sample_id: STATE-007
+    title: 单事项异常不阻断其他事项
+    source_ref: 工作流 v2.0 §5.4（事项级隔离）
+    rule_ids: []
+    given: 同批次内事项 E1 分类不明，E2、E3 全部门槛通过
+    when: 批次入账
+    expected:
+      shared: E1 → blocked，E2/E3 正常 posted；批次以 completed_with_open_issues 结束
+    check:
+      expect:
+        events: [{id: E1, status: blocked}, {id: E2, status: posted}, {id: E3, status: posted}]
+        batch: {status: completed_with_open_issues}
+      forbid: [batch_blocked_by_single_event]
+    forbidden: 因 E1 阻断整批；批次遗留问题导致已确定事项被扣留
+    audit: 各事项状态独立可查
+
+  - sample_id: STATE-008
+    title: 同一消费两次不同调整分别重放，保留两次且不重复写入
+    source_ref: 工作流 v2.0 §10.1、§11.4；field_dictionary ledger_entry.adjustment_version
+    rule_ids: []
+    given: 消费 E5 已 posted（adjustment_version=0）；先发生跨月退款调整（v=1），后发生重分类调整（v=2）；随后对两次调整分别重放
+    when: 调整分录写入与重放
+    expected:
+      shared: 原分录不可变；两次调整各成一条分录，posting_key 分别含 adjustment_version=1/2；重放命中 posting_key 复用结果，不新增分录；最终共 3 条分录
+    check:
+      expect:
+        entries:
+          - {event_id: E5, entry_type: expense, adjustment_version: 0}
+          - {event_id: E5, entry_type: cross_period_adjustment, adjustment_version: 1}
+          - {event_id: E5, entry_type: reclass_adjustment, adjustment_version: 2}
+        entry_count: 3
+        replay_new_entries: 0
+      forbid: [adjustment_overwrite_other_version, duplicate_entry_on_replay, original_entry_modified]
+    forbidden: 不同调整版本互相覆盖；重放产生重复分录；修改原始分录
+    audit: 每次调整的 adjustment_of、版本、原因可追溯

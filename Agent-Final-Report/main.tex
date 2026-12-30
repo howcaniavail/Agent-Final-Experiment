@@ -1,0 +1,33 @@
+% !TeX program = xelatex
+% Overleaf 编译器：XeLaTeX；参考文献：BibTeX。
+% 首页至第4章末最多16页，参考文献另起页且不计入。
+\documentclass[UTF8,fontset=fandol,zihao=-4,linespread=1.5]{ctexart}
+\input{config}
+\newcommand{\pending}[1]{{\color{hint}【待最终核验：#1】}}
+\begin{document}
+\noindent\rule{\linewidth}{3.6pt}\par
+\begin{center}
+{\heiti\zihao{2}\color{ink}面向周期性个人支出管理的多源证据记账智能体\par}
+\noindent\rule{\linewidth}{1pt}\par
+{\heiti 国家开放大学《智能体基础》结课实验报告}\par
+姓名\pending{填写}\qquad 学号\pending{填写}\qquad 专业\pending{填写}\\
+学习中心\pending{填写}\\
+{\small GitHub\quad\url{https://github.com/howcaniavail/Agent-Final-Experiment}\\
+Overleaf\quad\texttt{TODO-FINAL-OVERLEAF-READONLY}}
+\end{center}
+\begin{center}\heiti 摘要\end{center}
+\begin{quotation}\small
+个人周期性支出分散在订单、支付账单、截图和历史文档中，人工汇总容易重复入账、漏记退款，也难以在异常中断后恢复。本文设计并实现一个本地优先的多源证据记账智能体，以适配器和受限解析器接收数据，以 SQLite 保存证据、状态与账本，通过结构化校验、跨源核账、条件互动、有限尝试和追加式调整完成支出管理。智能体只能调用授权工具，正式入账、退款和封存由确定性程序执行，外部失败时可用固定样本回放。当前已完成可信本地内核、退款与周月年报告等阶段，M0—M6 通过综合独立验收；基线前统一回归为 878 项测试通过，其中包含 239 项 M7 离线测试。真实淘宝窄区间测试发现筛选结果不可信，早期 capture 已作废；灵光已完成一次真实窄区间查询与原标识恢复，17 条观察通过解析完整性门禁，但账户完整性仍待独立双轨核对。\pending{最终真实链路范围及提交版本}
+\end{quotation}
+\noindent\textbf{关键词}\quad 多源核账，智能体工具调用，状态机，证据链，SQLite
+
+\input{sections/01-introduction}
+\input{sections/02-design}
+\input{sections/03-experiments}
+\input{sections/04-conclusion}
+
+% 参考文献不计入正文页数
+\clearpage
+\bibliographystyle{gbt7714-numerical}
+\bibliography{references}
+\end{document}

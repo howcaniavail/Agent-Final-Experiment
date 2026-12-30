@@ -1,0 +1,41 @@
+# ============================================================
+# M4 最终垂直验收样本（VERT-M4-001）
+# milestone_scope: M4-D
+# 权威来源：M4 提示词 §十 M4-D（综合样本 A—E 与十项验证）
+# ============================================================
+
+samples:
+
+  - sample_id: VERT-M4-001
+    title: M4 综合垂直闭环（A 正常消费 / B 仅分类不明 / C 金额不明 /
+      D 关联冲突 / E 来源覆盖缺口 / F 有效回答 / G 无进展兜底）
+    source_ref: M4 提示词 §十 M4-D；M4 实施设计 0.10 §15 M4-D
+    rule_ids: []
+    given: 七类合成支付与订单观察、来源覆盖合同与缺口、连续批次与反馈包
+    when: 批次 1（入账与问题生成）→ 反馈（F 有效回答、G 连续无进展）
+      → 批次 2-4（达上限兜底）→ 批次 5（通知）→ 整批重放
+    expected:
+      course: A/F 正常入账；B/G 兜底到待分类支出（provisional）；C/D deferred_unposted 零分录；E 停止追问缺口 open；通知可靠不重复；重放零重复
+      personal: 同 course，但 B/G 兜底到备用金（PE-RESERVE，provisional）
+    check:
+      expect:
+        entry_count: 4
+        gap_status: open
+        notification_count: 6
+        replay_no_growth: true
+      # G 的空反馈也会推进其他问题的无进展计数，本样本不覆盖
+      # fourth_routine_ask / same_batch_final_ask_fallback；N～N+3 时序由
+      # tests/test_m4_fallback.py 专测证明。
+      forbid:
+        - deferred_unposted_counted_as_expense
+        - course_fallback_to_reserve
+        - personal_fallback_to_unclassified
+        - source_gap_closed_by_fallback
+        - duplicate_delivery_count
+        - duplicate_entry_on_replay
+        - notification_lost_on_replay
+        - deferred_issue_recreated
+        - feedback_replay_double_count
+    forbidden: 事实未决计入支出；双配置串用；停止追问写成缺口已解决；
+      重放重复计数/入账/通知
+    audit: 投递/兜底/通知/回答审计全链可追溯；分录与证据链一致

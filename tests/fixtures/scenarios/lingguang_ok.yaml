@@ -1,0 +1,14 @@
+# 场景：灵光支付查询正常链路（两阶段）
+queries:
+  - range: ["2026-12-01", "2026-12-22"]
+    answer:
+      status: ok
+      declared_count: 1
+      source_total_minor: 5000
+      records:
+        - tx_id: tx-1
+          merchant: 沃尔玛
+          product: 超市采买
+          paid_at: "2026-12-10T10:00:00+08:00"
+          paid_amount_minor: 5000
+          consumption_kind: ordinary_consumption

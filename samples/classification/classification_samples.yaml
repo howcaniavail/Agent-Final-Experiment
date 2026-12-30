@@ -1,0 +1,430 @@
+# 样本类别：分类规则与先例（classification）
+# 对应：工作流 v2.0 §8.5、差异台账第 6 节
+# 本文件保证每条核心分类/互动/过滤规则至少有一个样本；
+# 规则—样本覆盖矩阵由 tools 脚本依据 rule_ids 自动生成。
+category: classification
+samples:
+
+  # ---- 决策顺序与先例 ----
+  - sample_id: CLASS-INT-001
+    title: 无先例商户的分类互动
+    source_ref: 开发计划 v2.0 §6 必测样本 / 工作流 v2.0 §8.5
+    rule_ids: []   # 覆盖 shared.yaml decision_order（非规则条目）
+    given: 商户“晨光文具旗舰店”无任何命中规则与有效先例
+    when: 分类决策
+    expected:
+      shared: 不猜分类；生成集中提问问题；用户只确认本笔时保存单笔先例，不形成长期规则
+    check:
+      expect:
+        issue_created: {type: classification}
+        precedent_saved: {scope: 单笔先例}
+        longterm_rule_created: false
+      forbid: [model_guess_as_classification, single_answer_generalized_to_rule]
+    forbidden: 用模型推测直接入账；一次回答泛化为长期规则
+    audit: 决策路径（规则→先例→提问）与先例范围记录
+
+  - sample_id: CLASS-INT-002
+    title: 两条有效先例冲突
+    source_ref: 开发计划 v2.0 §6 必测样本 / 工作流 v2.0 §8.5
+    rule_ids: []
+    given: 商户 X 存在先例 P1（→伙食费）与先例 P2（→日用），均有效且上下文部分重叠
+    when: 先例匹配
+    expected:
+      shared: 不自动任选；生成问题且只询问变化/冲突部分；解决后保存新先例版本
+    check:
+      expect:
+        issue_created: {type: precedent_conflict}
+        auto_selected: false
+      forbid: [auto_pick_one_precedent, silent_overwrite_precedent]
+    forbidden: 静默任选一条先例；覆盖旧先例而不保留版本
+    audit: 冲突双方、询问内容、最终裁定与确认日期记录
+
+  # ---- 互动/排除/过滤类共享与个人规则 ----
+  - sample_id: CLASS-INT-003
+    title: 扫码转账给个人（非餐饮）先问性质
+    source_ref: 原版 R12 / 清洗版 R10
+    rule_ids: [COURSE-010, PERSONAL-012]
+    given: 微信扫码转账给个人 300.00 元，上下文非餐饮
+    when: 消费属性与分类判断
+    expected:
+      shared: 生成问题询问性质（人情/慈善/教育），不猜分类；回答后按口径入账并保存先例
+    check:
+      expect:
+        issue_created: {type: transfer_nature}
+        posted_before_answer: false
+      forbid: [guessed_classification_posted]
+    forbidden: 未经询问按猜测分类入账
+    audit: 问题、回答、先例关联完整
+
+  - sample_id: CLASS-INT-004
+    title: 微信个人姓名商户→伙食费（个人版）
+    source_ref: 原版“三条铁规矩”第 3 条
+    rule_ids: [PERSONAL-018]
+    given: 微信商户名为个人姓名的餐饮场景支付
+    when: 分类（personal）
+    expected:
+      personal: 命中 PERSONAL-018 → 伙食费；无备注时仍先按 v2.0 互动口径询问
+      course: 不命中该规则
+    check:
+      expect:
+        personal: {rules_hit: [PERSONAL-018], entry: {category_id: PE-FOOD}}
+      forbid: [course_hits_personal_rule]
+    forbidden: course 命中个人规则；无备注时不问直接入账
+    audit: 命中规则与是否询问记录
+
+  - sample_id: CLASS-INT-005
+    title: 投资划转不计支出、理财收益入收入
+    source_ref: 原版 R14 / 清洗版 R11
+    rule_ids: [COURSE-011, PERSONAL-014]
+    given: 基金买入 1000.00 元一笔；理财收益 12.34 元一笔
+    when: 消费属性判断
+    expected:
+      shared: 基金买入 consumption_kind=investment_transfer，excluded，不计支出
+      course: 收益不入账（课程版仅支出）
+      personal: 理财收益 → 收入·投资收益
+    check:
+      expect:
+        shared: {event: {consumption_kind: investment_transfer, status: excluded}}
+        personal: {income_entry: {category_id: PE-INC-INVEST, amount_minor: 1234}}
+      forbid: [investment_buy_as_expense]
+    forbidden: 基金买入计入支出
+    audit: 排除依据与收入类目记录
+
+  - sample_id: CLASS-INT-006
+    title: 收入归类（个人版）
+    source_ref: 原版“收入（全进存钱金额区）”
+    rule_ids: [PERSONAL-019]
+    given: 房租到账 2000.00 元；有喜分红 500.00 元；理财利息 3.21 元
+    when: 收入分类（personal）
+    expected:
+      personal: 房租→房租；分红→经营款；利息→投资收益；展示进存钱金额区
+    check:
+      expect:
+        personal:
+          income_entries:
+            - {category_id: PE-INC-RENT, amount_minor: 200000}
+            - {category_id: PE-INC-BUSINESS, amount_minor: 50000}
+            - {category_id: PE-INC-INVEST, amount_minor: 321}
+      forbid: [income_counted_as_expense]
+    forbidden: 收入混入支出汇总
+    audit: 收入类目与展示映射记录
+
+  - sample_id: CLASS-INT-007
+    title: 分类只能使用注册表已有类目（铁规矩2）
+    source_ref: 原版“三条铁规矩”第 2 条
+    rule_ids: [PERSONAL-021]
+    given: 一笔支出无法归入个人版 18 个支出类目中的任何一个
+    when: 分类（personal）
+    expected:
+      personal: 不新建类目；生成问题请示用户；用户未指示前按互动与兜底口径处理
+    check:
+      expect:
+        new_category_created: false
+        issue_created: {type: classification}
+      forbid: [ad_hoc_category_created]
+    forbidden: 临时新增类目
+    audit: 类目表版本与请示记录
+
+  - sample_id: CLASS-INT-008
+    title: 消费属性必须区分，无法判断不得按普通消费入账
+    source_ref: 工作流 v2.0 §8.4
+    rule_ids: [SHARED-001]
+    given: 一笔支付宝记录上下文不足，无法判断消费属性
+    when: 消费属性判断
+    expected:
+      shared: consumption_kind=undetermined；不进入普通消费入账路径；按“是否属于个人消费不明”例外处理
+    check:
+      expect:
+        event: {consumption_kind: undetermined}
+        posted: false
+      forbid: [undetermined_posted_as_consumption]
+    forbidden: 无法判断时默认按普通消费入账
+    audit: 判定依据与例外路径记录
+
+  - sample_id: CLASS-INT-009
+    title: 明确非支出情形排除
+    source_ref: 工作流 v2.0 §8.4
+    rule_ids: [SHARED-002]
+    given: 三笔订单：已取消、支付失败、他人代付且本人不承担
+    when: 订单处理
+    expected:
+      shared: 均 excluded，不计支出
+    check:
+      expect:
+        events_excluded: 3
+        entry_count: 0
+      forbid: [cancelled_order_posted, paid_by_other_posted]
+    forbidden: 取消/未支付/他人代付订单计入本人支出
+    audit: 排除依据逐笔保存
+
+  # ---- course 分类映射规则（COURSE-001—009 每条至少一个样本）----
+  - sample_id: CLASS-CO-001
+    title: 课程版：衣物鞋帽→购物，床品→日用
+    source_ref: 清洗版 R01 / rules/registry/course.yaml COURSE-001
+    rule_ids: [COURSE-001]
+    given: 童装订单一笔、床品四件套订单一笔
+    when: 分类（course）
+    expected: {course: 童装→购物；床品→日用}
+    check:
+      expect:
+        course:
+          entries: [{category_id: CO-SHOPPING}, {category_id: CO-DAILY}]
+      forbid: [bedding_in_shopping]
+    forbidden: 床品归入购物
+    audit: 命中 COURSE-001
+
+  - sample_id: CLASS-CO-002
+    title: 课程版：日用小物→日用
+    source_ref: 清洗版 R02 / rules/registry/course.yaml COURSE-002
+    rule_ids: [COURSE-002]
+    given: 咖啡订单一笔
+    when: 分类（course）
+    expected: {course: 咖啡→日用}
+    check:
+      expect: {course: {entry: {category_id: CO-DAILY}}}
+      forbid: []
+    forbidden: 命中其他类目
+    audit: 命中 COURSE-002
+
+  - sample_id: CLASS-CO-003
+    title: 课程版：教育类→教育投资
+    source_ref: 清洗版 R03 / rules/registry/course.yaml COURSE-003
+    rule_ids: [COURSE-003]
+    given: 图书订单一笔、考级报名费一笔
+    when: 分类（course）
+    expected: {course: 均→教育投资}
+    check:
+      expect:
+        course:
+          entries: [{category_id: CO-EDUCATION}, {category_id: CO-EDUCATION}]
+      forbid: []
+    forbidden: 命中其他类目
+    audit: 命中 COURSE-003
+
+  - sample_id: CLASS-CO-004
+    title: 课程版：水电煤/物业费→住房
+    source_ref: 清洗版 R04 / rules/registry/course.yaml COURSE-004
+    rule_ids: [COURSE-004]
+    given: 电费扣款一笔、物业费扣款一笔
+    when: 分类（course）
+    expected: {course: 均→住房}
+    check:
+      expect:
+        course:
+          entries: [{category_id: CO-HOUSING}, {category_id: CO-HOUSING}]
+      forbid: []
+    forbidden: 命中其他类目
+    audit: 命中 COURSE-004
+
+  - sample_id: CLASS-CO-005
+    title: 课程版：餐饮超市→伙食费
+    source_ref: 清洗版 R05 / rules/registry/course.yaml COURSE-005
+    rule_ids: [COURSE-005]
+    given: 外卖订单一笔、超市采买一笔
+    when: 分类（course）
+    expected: {course: 均→伙食费}
+    check:
+      expect:
+        course:
+          entries: [{category_id: CO-FOOD}, {category_id: CO-FOOD}]
+      forbid: []
+    forbidden: 命中其他类目
+    audit: 命中 COURSE-005
+
+  - sample_id: CLASS-CO-006
+    title: 课程版：医疗→医疗健康
+    source_ref: 清洗版 R06 / rules/registry/course.yaml COURSE-006
+    rule_ids: [COURSE-006]
+    given: 药店订单一笔
+    when: 分类（course）
+    expected: {course: →医疗健康}
+    check:
+      expect: {course: {entry: {category_id: CO-MEDICAL}}}
+      forbid: []
+    forbidden: 命中其他类目
+    audit: 命中 COURSE-006
+
+  - sample_id: CLASS-CO-007
+    title: 课程版：打车加油→交通
+    source_ref: 清洗版 R07 / rules/registry/course.yaml COURSE-007
+    rule_ids: [COURSE-007]
+    given: 打车扣款一笔、加油扣款一笔
+    when: 分类（course）
+    expected: {course: 均→交通}
+    check:
+      expect:
+        course:
+          entries: [{category_id: CO-TRANSPORT}, {category_id: CO-TRANSPORT}]
+      forbid: []
+    forbidden: 命中其他类目
+    audit: 命中 COURSE-007
+
+  - sample_id: CLASS-CO-008
+    title: 课程版：鲜花门票→娱乐
+    source_ref: 清洗版 R08 / rules/registry/course.yaml COURSE-008
+    rule_ids: [COURSE-008]
+    given: 鲜花订单一笔、景点门票一笔
+    when: 分类（course）
+    expected: {course: 均→娱乐}
+    check:
+      expect:
+        course:
+          entries: [{category_id: CO-ENTERTAIN}, {category_id: CO-ENTERTAIN}]
+      forbid: []
+    forbidden: 命中其他类目
+    audit: 命中 COURSE-008
+
+  - sample_id: CLASS-CO-009
+    title: 课程版：公益捐款→慈善
+    source_ref: 清洗版 R09 / rules/registry/course.yaml COURSE-009
+    rule_ids: [COURSE-009]
+    given: 公益平台捐款一笔
+    when: 分类（course）
+    expected: {course: →慈善}
+    check:
+      expect: {course: {entry: {category_id: CO-CHARITY}}}
+      forbid: []
+    forbidden: 命中其他类目
+    audit: 命中 COURSE-009
+
+  # ---- personal 分类映射规则（PERSONAL-001—010 每条至少一个样本）----
+  - sample_id: CLASS-PE-001
+    title: 个人版：衣物鞋帽→购物，床品→日用
+    source_ref: 原版 R01 / rules/registry/personal.yaml PERSONAL-001
+    rule_ids: [PERSONAL-001]
+    given: 童装订单一笔、床品四件套订单一笔
+    when: 分类（personal）
+    expected: {personal: 童装→购物；床品→日用}
+    check:
+      expect:
+        personal:
+          entries: [{category_id: PE-SHOPPING}, {category_id: PE-DAILY}]
+      forbid: [bedding_in_shopping]
+    forbidden: 床品归入购物
+    audit: 命中 PERSONAL-001
+
+  - sample_id: CLASS-PE-002
+    title: 个人版：日用小物→日用
+    source_ref: 原版 R02 / rules/registry/personal.yaml PERSONAL-002
+    rule_ids: [PERSONAL-002]
+    given: 绿植订单一笔
+    when: 分类（personal）
+    expected: {personal: →日用}
+    check:
+      expect: {personal: {entry: {category_id: PE-DAILY}}}
+      forbid: []
+    forbidden: 命中其他类目
+    audit: 命中 PERSONAL-002
+
+  - sample_id: CLASS-PE-003
+    title: 个人版：教育类→教育投资
+    source_ref: 原版 R03 / rules/registry/personal.yaml PERSONAL-003
+    rule_ids: [PERSONAL-003]
+    given: 儿童乐器订单一笔
+    when: 分类（personal）
+    expected: {personal: →教育投资}
+    check:
+      expect: {personal: {entry: {category_id: PE-EDUCATION}}}
+      forbid: []
+    forbidden: 命中其他类目
+    audit: 命中 PERSONAL-003
+
+  - sample_id: CLASS-PE-004
+    title: 个人版：水电煤→具名住房行
+    source_ref: 原版 R04 / rules/registry/personal.yaml PERSONAL-004
+    rule_ids: [PERSONAL-004]
+    given: 成都房产电费扣款一笔、湛江房产水费扣款一笔；一笔无法对应任何已知房产的燃气费
+    when: 分类（personal）
+    expected:
+      personal: 成都电费→住房-成都金牛万达；湛江水费→住房-湛江邮轮城；无法对应的燃气费生成问题，不猜
+    check:
+      expect:
+        personal:
+          entries: [{category_id: PE-HOUSING-WANDA}, {category_id: PE-HOUSING-YOULUN}]
+          issue_created: {type: classification}
+      forbid: [unmatched_property_guessed]
+    forbidden: 无法对应房产时猜测具名住房行
+    audit: 命中 PERSONAL-004，户号/备注匹配依据记录
+
+  - sample_id: CLASS-PE-005
+    title: 个人版：物业费→具名住房行
+    source_ref: 原版 R05 / rules/registry/personal.yaml PERSONAL-005
+    rule_ids: [PERSONAL-005]
+    given: 湛江物业费扣款一笔、成都物业费扣款一笔
+    when: 分类（personal）
+    expected:
+      personal: 湛江→住房-湛江邮轮城；成都→住房-成都金牛万达
+    check:
+      expect:
+        personal:
+          entries: [{category_id: PE-HOUSING-YOULUN}, {category_id: PE-HOUSING-WANDA}]
+      forbid: []
+    forbidden: 物业费归入非具名住房类目
+    audit: 命中 PERSONAL-005
+
+  - sample_id: CLASS-PE-006
+    title: 个人版：餐饮超市→伙食费
+    source_ref: 原版 R06 / rules/registry/personal.yaml PERSONAL-006
+    rule_ids: [PERSONAL-006]
+    given: 沃尔玛超市采买一笔
+    when: 分类（personal）
+    expected: {personal: →伙食费}
+    check:
+      expect: {personal: {entry: {category_id: PE-FOOD}}}
+      forbid: []
+    forbidden: 命中其他类目
+    audit: 命中 PERSONAL-006
+
+  - sample_id: CLASS-PE-007
+    title: 个人版：医疗→医疗健康
+    source_ref: 原版 R07 / rules/registry/personal.yaml PERSONAL-007
+    rule_ids: [PERSONAL-007]
+    given: 门诊缴费一笔
+    when: 分类（personal）
+    expected: {personal: →医疗健康}
+    check:
+      expect: {personal: {entry: {category_id: PE-MEDICAL}}}
+      forbid: []
+    forbidden: 命中其他类目
+    audit: 命中 PERSONAL-007
+
+  - sample_id: CLASS-PE-008
+    title: 个人版：打车停车→交通
+    source_ref: 原版 R08 / rules/registry/personal.yaml PERSONAL-008
+    rule_ids: [PERSONAL-008]
+    given: 停车费一笔、洗车一笔
+    when: 分类（personal）
+    expected: {personal: 均→交通}
+    check:
+      expect:
+        personal:
+          entries: [{category_id: PE-TRANSPORT}, {category_id: PE-TRANSPORT}]
+      forbid: []
+    forbidden: 命中其他类目
+    audit: 命中 PERSONAL-008
+
+  - sample_id: CLASS-PE-009
+    title: 个人版：桌游门票→娱乐
+    source_ref: 原版 R09 / rules/registry/personal.yaml PERSONAL-009
+    rule_ids: [PERSONAL-009]
+    given: 桌游道具订单一笔
+    when: 分类（personal）
+    expected: {personal: →娱乐}
+    check:
+      expect: {personal: {entry: {category_id: PE-ENTERTAIN}}}
+      forbid: []
+    forbidden: 命中其他类目
+    audit: 命中 PERSONAL-009
+
+  - sample_id: CLASS-PE-010
+    title: 个人版：公益捐款→慈善
+    source_ref: 原版 R10 / rules/registry/personal.yaml PERSONAL-010
+    rule_ids: [PERSONAL-010]
+    given: 公益平台捐款一笔
+    when: 分类（personal）
+    expected: {personal: →慈善}
+    check:
+      expect: {personal: {entry: {category_id: PE-CHARITY}}}
+      forbid: []
+    forbidden: 命中其他类目
+    audit: 命中 PERSONAL-010

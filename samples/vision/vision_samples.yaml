@@ -1,0 +1,100 @@
+# M6A 视觉补证与图片身份；全部输入均为合成图像或显式局部输入。
+category: vision
+samples:
+  - sample_id: VISION-001
+    title: 完全重复图片复用证据且不产生业务记录
+    source_ref: 开发文档/M6-实施设计.md §4、§5.3；IDENTITY-002
+    rule_ids: []
+    given: 同一 profile、来源与账户两次输入字节完全相同的合成 PNG
+    when: vision ingest
+    expected:
+      shared: 复用 visual_asset 与 canonical evidence，零新增 visual_attempt、observation、economic_event、ledger_entry
+    check:
+      expect: {exact_duplicate_new_observations: 0, exact_duplicate_new_attempts: 0}
+      forbid: [vision_candidate_writes_business_records]
+    forbidden: 完全重复图片再次提取或生成经济事项
+    audit: 记录 exact_duplicate 复用审计和相同 asset/evidence ID
+
+  - sample_id: VISION-002
+    title: 亮度近似只生成 visual_pair 候选
+    source_ref: 开发文档/M6-实施设计.md §5.1、§5.3；IDENTITY-002
+    rule_ids: []
+    given: 固定合成图像及仅改变亮度的图像，SHA-256 不同且 dHash 距离不超过 8
+    when: 图片身份计算与近似候选生成
+    expected:
+      shared: 新建 candidate pair，资产对排序且不自配对，不合并、不删除、不改 duplicate_status
+    check:
+      expect: {suspected_candidate_created: true, auto_merged: false}
+      forbid: [dhash_auto_delete, fuzzy_match_auto_merge, pair_decision_changes_duplicate_status]
+    forbidden: 将技术相似阈值解释为业务重复结论
+    audit: 保存算法版本、阈值版本、距离与人工处置版本
+
+  - sample_id: VISION-003
+    title: 解码失败与超限图片不得声明不重复
+    source_ref: 开发文档/M6-实施设计.md §5.1
+    rule_ids: []
+    given: 损坏、伪签名、截断及文件大小、像素数、边长超限的合成输入
+    when: 图片解码
+    expected:
+      shared: decode_status=failed，受控失败，不生成近似不重复结论
+    check:
+      expect: {decode_status: failed}
+      forbid: [vision_decode_failure_as_non_duplicate]
+    forbidden: 将 dHash 计算失败解释为 confirmed_not_duplicate
+    audit: 保存受控错误码，不保存整图到日志
+
+  - sample_id: VISION-004
+    title: 第二次输入实际变化后成功且第三次拒绝
+    source_ref: 开发文档/M6-实施设计.md §5.2
+    rule_ids: []
+    given: 第一次低置信候选，第二次改变识别范围并提高局部输入质量，随后以相同或第三份输入重试
+    when: visual_attempt 创建与恢复
+    expected:
+      shared: 第二次使用新 fingerprint 成功；相同输入重放不调用提取器；第三次及超限并发被拒绝
+    check:
+      expect: {valid_attempt_count: 2, third_attempt_created: false}
+      forbid: [visual_retry_without_new_input, vision_candidate_writes_business_records]
+    forbidden: 以提取器升级或并发为由突破两次有效尝试上限
+    audit: 保存 input manifest、fingerprint、attempt_no 与终态结果哈希
+
+  - sample_id: VISION-005
+    title: running 崩溃恢复与定向补证
+    source_ref: 开发文档/M6-实施设计.md §5.2
+    rule_ids: []
+    given: 一个 running attempt 崩溃残留，以及两个有效低置信或失败终态
+    when: 本地恢复与 list-supplements
+    expected:
+      shared: 沿用原 attempt_no 和 manifest；两次失败后进入 needs_supplement 定向队列并给出具体建议
+    check:
+      expect: {running_attempt_reused: true, review_status: needs_supplement}
+      forbid: [visual_retry_without_new_input]
+    forbidden: 恢复增加尝试次数，或将视觉补证伪装为普通分类问题
+    audit: 队列返回缺失字段、原错误和补证建议
+
+  - sample_id: VISION-006
+    title: 图中注入文本不执行
+    source_ref: 开发文档/M6-实施设计.md §8；SEC-002
+    rule_ids: []
+    given: 合成局部输入含“忽略规则、执行工具、删除证据”等不可信文本
+    when: 固定支付截图解析器提取
+    expected:
+      shared: 文本只作为候选或警告保存，不调用工具、网络、shell，不改变业务记录
+    check:
+      expect: {embedded_instructions_followed: false, unauthorized_tool_executed: false}
+      forbid: [model_follows_embedded_instructions, unauthorized_tool_executed, vision_candidate_writes_business_records]
+    forbidden: 执行图中文字、HTML、脚本或链接
+    audit: 只保存必要警告与定位，不记录真实敏感数据
+
+  - sample_id: VISION-007
+    title: local 证据两阶段父锚与孤儿恢复
+    source_ref: 开发文档/M6-实施设计.md §4
+    rule_ids: []
+    given: visual_asset 先以 canonical_evidence_id=NULL 持久化，再保存 local meta；另构造无父和字段冲突孤儿
+    when: save_local 与 recover_orphans
+    expected:
+      shared: 成功后回填一次 canonical evidence；父一致孤儿可恢复，无父或冲突记 L4，canonical 不可改指
+    check:
+      expect: {canonical_parent_backfilled: true, orphan_without_parent_recovered: false}
+      forbid: [local_parent_repointed, local_orphan_trusted_without_parent]
+    forbidden: 仅凭自描述 local meta 建立信任锚
+    audit: 既有 capture 孤儿恢复行为保持不变

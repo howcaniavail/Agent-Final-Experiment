@@ -1,0 +1,30 @@
+{
+  "source_id": "synthetic-payment-demo",
+  "observation": {
+    "record_type": "payment",
+    "platform": "alipay_lingguang",
+    "account": "synthetic-demo-account",
+    "platform_record_id": "SYNTH-PAYMENT-0001",
+    "raw_fields": {
+      "merchant": "合成演示商户",
+      "product": "合成演示商品",
+      "paid_at": "2026-12-20T10:00:00+08:00",
+      "paid_amount_minor": 5000
+    },
+    "normalized_fields": {
+      "merchant": "合成演示商户",
+      "product": "合成演示商品",
+      "paid_at": "2026-12-20T10:00:00+08:00",
+      "paid_amount_minor": 5000,
+      "merchant_order_no": "SYNTH-ORDER-0001",
+      "consumption_kind": "ordinary_consumption",
+      "category_hint": "超市采买"
+    },
+    "field_confidence": {
+      "merchant": 1.0,
+      "paid_at": 1.0,
+      "paid_amount_minor": 1.0
+    },
+    "parse_warnings": []
+  }
+}
