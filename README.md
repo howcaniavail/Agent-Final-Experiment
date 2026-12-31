@@ -8,6 +8,7 @@
 - `rules/`、`spec/`、`samples/`：双配置规则、字段与状态契约、合成样本及本 README 的演示载荷。
 - `tests/`：离线合成测试和对抗测试；不会主动访问真实账户。
 - `tools/`：统一回归、YAML／覆盖矩阵检查和只读探针脚本。
+- `llm.example.yaml`：可选 OpenAI 兼容文本／视觉模型的无密钥配置模板；真实配置仅放 `local-private/llm.yaml`。
 - `Agent-Final-Report/`：Overleaf 报告源稿，不包含个人信息、Overleaf 私有链接、PDF 或编译缓存。
 
 真实订单、Cookie、浏览器配置、sidecar、原始 capture、本地数据库、私有截图、姓名／学号和云端私有链接不属于公开内容。`local-private/` 及开发过程文档不进入公开文件白名单。
@@ -88,7 +89,9 @@ python -m pip check
 2. YAML 严格解析与重复键检查；
 3. 规则—合成样本覆盖矩阵只读检查。
 
-脚本不会生成覆盖文件。当前最终实测（`PLAN_APPROVED v1.3` 第 2 轮审查残余项 M-12/M-13 收口后）为：全量 pytest **`927 passed in 45.04s`**（共 927 项），严格 YAML **32／32** 通过、39 条规则与 190 个样本覆盖检查通过并输出 `REGRESSION OK`，`python -m pip check` 输出 `No broken requirements found.`。其中原公开基线为 878 项，M7/M8 集成与审查整改合计新增 **49 项**离线合成测试（4 个新增测试文件单独复跑 `49 passed in 20.58s`，其中 M-12/M-13 新增 2 项定向 `2 passed in 6.20s`）；四个 M7 隔离测试文件在最终代码上单独运行 `239 passed in 0.29s`。（历史过程数字：v1.0 初测 912 passed/1 failed → v1.1 收口 913 passed → v1.2 整改后 925 passed → v1.3 当前 927 passed。）这些数字只代表离线测试，不代表真实平台长期双轨或云端部署验收。
+脚本不会生成覆盖文件。**当前含可选 M9 大模型接入与 `issues chat` 的版本已通过第 3 轮本地离线独立复验**，全量 pytest **`1066 passed`**（独立审查方实测 `1066 passed in 47.38s`），构成为 M7/M8 离线基线 **927** 项＋四个 `test_llm_*.py` 合计 **75** 项（`75 passed in 2.37s`）＋`test_feedback_chat.py` **64** 项（`64 passed in 1.24s`），即 M9 新增离线测试 **139 项**；严格 YAML **32／32** 通过、39 条规则与 190 个样本覆盖检查通过、`python -m pip check` 输出 `No broken requirements found.`、`git diff --check` 无错误。
+
+**基线快照区分（勿混写）**：`927 passed` 是 M7/M8 离线阶段及上一版公开快照 `public-v2`（提交 `7def418`）对应的离线基线（该基线实测 `927 passed in 45.04s`，其中原公开基线 878 项、M7/M8 集成与整改新增 49 项）；含 M9 的当前版本及同步后的课程报告 `.tex` 源稿按 **`1066`** 离线回归口径表述。`public-v2` 保持为不含 M9 的历史 927 基线。上述数字均只代表离线测试，不代表真实平台长期双轨、真实在线模型 API 或云端部署验收。
 
 ## 5. 真实适配器、来源装配与本地调度的边界
 
@@ -186,7 +189,156 @@ python -m bookkeeper.cli.main metrics --db /tmp/bk-demo/run.db
 - **长期验收与云端部署未完成**：M7 离线集成与本地调度通过**不等于**连续四个周批次双轨核对通过（连续四周双轨未开启、未验收）；OpenClaw 部署、真实触发与 Cron 按用户决定**暂缓**，未开发、未部署、未验收。
 - 不要在公开仓库提交 `.env`、Cookie、数据库、`local-private/` 或任何运行截图。真实测试须在单独私有目录和一次性数据库中进行。
 
-## 6. 报告编译
+## 6. 统一大模型配置与使用边界
+
+大模型能力是**可选增强**，不是账务内核的前提。公开仓库仍默认离线；没有 `local-private/llm.yaml`、文件不存在或 `enabled: false` 时，合成演示、mock 截图和全部确定性功能照旧运行。HTTP 客户端使用 Python 标准库，没有新增 SDK 依赖。
+
+### 6.1 哪些环节使用模型
+
+| 入口类别 | 当前命令与状态 | 模型能做什么 | 模型不能做什么／写边界 |
+| --- | --- | --- | --- |
+| 视觉候选 | 已接入 `vision ingest` / `vision retry` | 从实际处理后的图片提取商户、时间、金额等候选字段及置信度 | 只产出 `VisualCandidate`，不能直接创建经济事项、分录或绕过人工确认；retry 受实质视觉输入变化与最多 2 次尝试约束 |
+| 通用工具规划 | 已接入 `agent ask` | 默认调用 5 个 `permission="read"` 工具；`--allow-write` 时额外声明且只额外声明 `batch_run_or_resume`、`pack_deliver` | 永不向模型声明或执行 `feedback_submit`；2 个写工具每次执行前须终端确认（默认否），未确认/EOF/中断均不执行。只读工具仍按既有机制写 `agent_tool` 审计 |
+| 互动包只读解读 | 已接入 `issues explain` | 把既有互动包 JSON 转成易读文字 | 只改派生文字展示，不投递、不回答、不修改问题状态或 `no_progress_count` |
+| 本地自然语言反馈会话 | 已接入 `issues chat` | 对当前 `pending`、已在本批投递且属于 5 个可答问题类型的候选抽取自然语言答案 | 人工确认后经内核 `submit_feedback` 写入；可保存本笔／场景先例（经内核 `_save_precedent`，不写规则注册表）、对警告过的未触及本批 pending 项记无进展并触发内核兜底／批次恢复；部分失败按本包审计如实对账 |
+| 报告解读 | 已接入 `reports explain` | 基于既有月报／年报 JSON 生成摘要、亮点和限制说明 | 不重算金额、补造数据、新增或修改报告快照 |
+| 分类建议 | 暂不自动接入 | 未来只能提供候选建议 | 自动确认分类、生成长期先例或规则 |
+| 订单／灵光／Markdown 解析 | 保持确定性解析 | 无需为“智能化”强行改用模型 | 用模型猜测代替完整性校验 |
+
+金额、分类规则、退款分配、核账、重复判断、游标、覆盖缺口、周期封存和调度恢复始终由确定性服务负责。真实视觉模型失败会记录受控失败，**不会回退 mock 并伪装识别成功**。
+
+### 6.2 只配置一个 YAML
+
+复制公开模板到已被 Git 忽略的私有目录：
+
+```bash
+cp llm.example.yaml local-private/llm.yaml
+chmod 600 local-private/llm.yaml
+export BOOKKEEPER_LLM_API_KEY='你的真实Key'
+```
+
+编辑 `local-private/llm.yaml`，至少设置：
+
+```yaml
+version: 1
+enabled: true
+provider: openai_compatible
+base_url: "https://your-provider.example/v1"
+api_key: "${BOOKKEEPER_LLM_API_KEY}"
+models:
+  text: "你的文本模型名"
+  vision: "你的视觉模型名"
+features:
+  vision: true
+  agent: true
+  interaction: true
+  report: true
+request:
+  timeout_seconds: 45
+  max_response_bytes: 1048576
+  max_output_tokens: 2048
+agent_max_steps: 8
+```
+
+`api_key` 也可以直接写在私有 YAML 中，但环境变量引用更容易避免误提交。为了兼容不同供应商，本仓库不擅自固定某家的 endpoint 或模型名，因此除了 Key，还需填写该供应商的 `base_url` 和模型名。接口须兼容 `POST <base_url>/chat/completions`；视觉功能还须支持 `image_url` 的 PNG data URL 和纯 JSON 文本输出。远程地址只允许 HTTPS，HTTP 仅限本机回环地址。
+
+也可通过 `BOOKKEEPER_LLM_CONFIG` 或命令的 `--llm-config` 指定其他私有配置路径。重复 YAML 键、未知字段、非回环 HTTP、URL userinfo 和非法超时／响应上限会安全失败，错误不会回显 Key。
+
+只检查配置、不访问网络：
+
+```bash
+PYTHONPATH=src python -m bookkeeper.cli.main llm preflight
+```
+
+输出只包含 `api_key_configured` 和各功能 `configuration_ready` 状态；`online_verified` 固定为 `false`，因为预检不发请求，不能把“字段已填写”冒充“供应商在线调用成功”。
+
+### 6.3 五类模型使用入口
+
+以下 5 类入口职责不同，尤其不要把只读解读、通用工具规划与写反馈会话混为一谈。
+
+**1）视觉候选：`vision ingest` / `vision retry`**
+
+`--extractor auto` 是默认值：配置启用视觉功能就用模型，否则沿用 mock；强制 `--extractor llm` 时配置不完整会直接失败。
+
+```bash
+PYTHONPATH=src python -m bookkeeper.cli.main vision ingest payment.png \
+  --db local-private/vision.db \
+  --evidence-root local-private/vision-evidence \
+  --source-id personal-alipay --platform alipay --account-id my-account \
+  --storage-period 2026-12 --profile personal --extractor auto
+```
+
+识别结果只是 `VisualCandidate`。仍须检查候选，并沿用 `vision promote ... --confirm-personal-consumption` 或 `supplement-event` 的显式提交路径；金额置信度、必填字段、重复与分类门禁不变。
+
+`vision retry` 严格沿用 M6 门禁，**不是换模型或失败后原样再调一次的捷径**：
+
+- 相同终态输入指纹直接报 `same_input_rejected`，且不调用提取器；
+- 第 1 次终态后，新 manifest 与上一次相比必须在 `crop` / `rotation` / `preprocess` 等实质视觉输入上真实变化，否则报 `material_input_unchanged`；仅切换提取器（mock→LLM 或 LLM→mock）、模型名或 `prompt_version` 不算实质变化；
+- 最多 2 条尝试记录（`failed` 失败终态同样占次数），第 3 次报 `attempt_limit_reached`；
+- `--input-manifest` 接收 **JSON 文件路径**，不是内联 JSON 字符串；LLM 提取器本身不读取 `local_candidate`，不要靠乱改 `local_candidate` 试图绕过门禁；
+- 网络／HTTP／输出合同失败后不会自动回退 mock；running 崩溃接管应走服务层 `recover_visual_attempt` 的租约与 token CAS 恢复语义（当前 CLI 没有对应子命令），不要用 `retry` 重复消费相同输入。
+
+合法的 `retry-manifest.json` 内容（`contrast` 范围 `(0, 10]`，`grayscale` 为布尔值，`brightness` 同样在 `(0, 10]`；若改用 `crop`，坐标必须在原图边界内）：
+
+```json
+{"preprocess": {"contrast": 1.2}}
+```
+
+第 1 次尝试终态后，可用上面保存好的 JSON 文件执行（把 `ASSET_ID` 换成实际资产 ID，三个路径换成你的本地路径）：
+
+```bash
+PYTHONPATH=src python -m bookkeeper.cli.main vision retry ASSET_ID \
+  --db vision.db \
+  --evidence-root vision-evidence \
+  --extractor llm \
+  --llm-config llm.yaml \
+  --input-manifest retry-manifest.json
+```
+
+**2）通用工具规划：`agent ask`**
+
+默认只暴露 5 个只读工具 `pack_preview`、`batch_status`、`event_show`、`issues_list`、`coverage_status`（工具调用仍按现有机制写 `agent_tool` 审计）：
+
+```bash
+PYTHONPATH=src python -m bookkeeper.cli.main agent ask \
+  "查看当前开放问题和覆盖缺口" --db local-private/bookkeeper.db --profile personal
+```
+
+只有用户明确附加 `--allow-write`，规划器才**额外**暴露且只额外暴露 `batch_run_or_resume`、`pack_deliver` 两个写工具；每次执行前都会在终端展示规范化参数预览（过长截断并提示）与风险说明，要求 `typer.confirm`（默认否）确认。未确认、非交互 EOF 或中断均拒绝执行并返回 `aborted_write_denied`。任何情况下都不向模型开放 `feedback_submit`：自然语言反馈请使用下面的 `issues chat`，或使用显式确定性命令 `issues feedback`。若模型配置未启用或缺失，`agent ask` 在连接／迁移 `--db` 前预检失败（退出码 2，不创建或迁移该数据库文件）。
+
+**3）本地自然语言反馈会话：`issues chat`**
+
+```bash
+PYTHONPATH=src python -m bookkeeper.cli.main issues chat \
+  --batch-key weekly-2026-W52 --profile course \
+  --db local-private/bookkeeper.db --llm-config local-private/llm.yaml
+```
+
+只有当前数据库状态为 `pending`、本批存在 `deliver_issue` 投递审计且属于 5 个可答问题类型（映射到 3 个主答案字段）的问题进入 LLM 候选。`open` 项仅作“待投递／待后续投递处理”只读提示；不支持文字直答的 `pending` 项在“本命令不直接接收文字答案”区展示。若无可文字回答项，完成只读展示后直接以 `stopped_reason="no_open_questions"`、`rounds_used=0` 结束，不读输入、不调模型。
+
+只有用户确认并经提交前复检后才调用 `submit_feedback`：内核可能保存本笔／场景先例（只经 `_save_precedent`，不写规则注册表）、对未触及的本批 `pending` 项记无进展、触发兜底与批次恢复。确认前无进展警告覆盖**所有将被内核标记的本批 pending 项**，包括 `link_ambiguous` 等不支持文字直答的问题（这些项只提示计数、不接收其文字答案）。若 `submit_feedback` 抛出 `ValueError`，会话按本次 `feedback_batch_id` 的守卫审计对账，区分“首条前未写入”“部分已应用（未关闭）”与“内容已关闭但批次恢复未完成”，不会笼统说“全部拒绝／未写入”。
+
+**4）互动包只读解读与 5）报告解读：`issues explain` / `reports explain`**
+
+这两个命令只生成派生文字，不修改业务状态、问题计数或报告快照，并使用只读数据库连接：
+
+```bash
+PYTHONPATH=src python -m bookkeeper.cli.main issues explain \
+  --batch-key weekly-2026-W52 --db local-private/bookkeeper.db --profile personal
+
+PYTHONPATH=src python -m bookkeeper.cli.main reports explain \
+  --kind monthly --period 2026-12 --db local-private/bookkeeper.db --profile personal
+```
+
+### 6.4 隐私与验证边界
+
+启用云端模型后，上传内容会离开本机：截图功能发送处理后的图片；`agent ask` 发送用户请求、工具 Schema 和后续工具结果；`issues chat` 发送当前可答候选摘要、当前配置类目选项和用户当轮原话；`issues explain`／`reports explain` 发送对应互动包／报告 JSON。API Key 仅用于请求头，不进入提示词、状态输出或受控错误。使用前应确认供应商的数据保留策略，敏感数据可改用支持兼容接口的本机模型服务。
+
+`tests/test_llm_config_client.py`、`test_llm_vision.py`、`test_llm_agent_narrative.py`、`test_llm_cli.py` 和 `test_feedback_chat.py` 使用合成密钥、假 client 或模拟 transport 离线验证配置、脱敏、超时／响应上限、候选合同、工具与写确认权限、反馈预检／对账和无 mock 回退。**M9 大模型接入与 `issues chat` 的本地离线独立审查已于 2026-12-31 完成第 3 轮定向复验并结论为“通过（仅限本地离线代码里程碑范围）”**：三轮共发现的 P1 R-01、P2 R-02～R-06／R2-01、P3 R-07 组与 R2-02 全部 `fixed_verified`，当前无 P0／P1／未决 P2／P3，独立审查方全量复跑 `1066 passed`。
+
+上述离线审查通过**不等于**任何特定供应商的实机在线验收，也不等于课程报告或公开仓库发布就绪：M9 继续保持 `online_verified: false` 与 `ONLINE_VERIFICATION_PENDING`，`final_status` 为 `OFFLINE_REVIEW_PASSED_ONLINE_VERIFICATION_PENDING`，真实多进程锁竞争压测同样未执行。下一步在线小样本验证须经用户单独授权供应商、模型、预算和合成样本范围后，在一次性数据库与合成样本上执行。本节 M9 代码说明、课程报告 `.tex` 源稿与 §4 的 `1066` 测试数对应含 M9 的当前公开版本；上一版公开快照 `public-v2`（`7def418`）保留为不含 M9 的 `927` 历史基线。
+
+## 7. 报告编译
 
 报告主文件为 `Agent-Final-Report/main.tex`。在 Overleaf 选择 **XeLaTeX** 编译器、**BibTeX** 参考文献工具，使用完整 TeX Live 环境。本地编译命令：
 

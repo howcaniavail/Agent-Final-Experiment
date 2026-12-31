@@ -31,12 +31,14 @@ from bookkeeper.services.interaction import (
 from bookkeeper.services.rules import load_registry
 from bookkeeper.storage import connect, migrate
 
-app = typer.Typer(help="周期性个人支出记账智能体 M1 内核 CLI")
+app = typer.Typer(help="周期性个人支出记账智能体 CLI（确定性内核＋可选模型增强）")
 issues_app = typer.Typer(help="互动问题")
 refunds_app = typer.Typer(help="退款分配（M5A）")
 reports_app = typer.Typer(help="周报、月报、年报与快照（M5B／M5C）")
 periods_app = typer.Typer(help="月结、年结与例外封存（M5B／M5C）")
 vision_app = typer.Typer(help="本地视觉补证与显式提交（M6）")
+agent_app = typer.Typer(help="自然语言工具编排；默认只读")
+llm_app = typer.Typer(help="统一大模型配置预检")
 imports_app = typer.Typer(help="历史 Markdown 暂存、审核、提交与基线（M6）")
 schedule_app = typer.Typer(help="本地调度、只读预检与触发恢复（M8）")
 app.add_typer(issues_app, name="issues")
@@ -44,6 +46,8 @@ app.add_typer(refunds_app, name="refunds")
 app.add_typer(reports_app, name="reports")
 app.add_typer(periods_app, name="periods")
 app.add_typer(vision_app, name="vision")
+app.add_typer(agent_app, name="agent")
+app.add_typer(llm_app, name="llm")
 app.add_typer(imports_app, name="imports")
 app.add_typer(schedule_app, name="schedule")
 
@@ -116,6 +120,28 @@ def _vision_manifest(path: Path | None) -> dict | None:
     return json.loads(path.read_text(encoding="utf-8")) if path else None
 
 
+def _select_vision_extractor(mode: str, config: Path | None):
+    """auto 仅在配置明确启用视觉功能时选真模型；显式 llm 不满足配置即失败。"""
+    if mode not in {"auto", "mock", "llm"}:
+        raise typer.BadParameter("--extractor 仅支持 auto/mock/llm")
+    if mode == "mock":
+        return None
+    from bookkeeper.llm.config import load_llm_settings, require_llm_feature
+    from bookkeeper.llm.vision import OpenAICompatibleVisionExtractor
+
+    settings = load_llm_settings(config)
+    if mode == "auto" and (not settings.enabled or not settings.features.vision):
+        return None
+    require_llm_feature(settings, "vision")
+    return OpenAICompatibleVisionExtractor(settings)
+
+
+def _llm_client(config: Path | None):
+    from bookkeeper.llm.client import LLMClient
+    from bookkeeper.llm.config import load_llm_settings
+    return LLMClient(load_llm_settings(config))
+
+
 def _vision_reject(exc: Exception) -> None:
     _m6_error(exc)
 
@@ -129,6 +155,9 @@ def vision_ingest(
     storage_period: str = typer.Option(..., "--storage-period"),
     evidence_root: Path = typer.Option(..., "--evidence-root"),
     input_manifest: Path | None = typer.Option(None, "--input-manifest"),
+    extractor_mode: str = typer.Option(
+        "auto", "--extractor", help="auto：配置启用时用模型，否则 mock；也可强制 mock/llm"),
+    llm_config: Path | None = typer.Option(None, "--llm-config"),
     profile: Profile = typer.Option(Profile.COURSE),
     db: Path = typer.Option(..., "--db"),
 ) -> None:
@@ -142,11 +171,18 @@ def vision_ingest(
     if ext not in {"png", "jpg"}:
         raise typer.BadParameter("图片仅支持 PNG/JPEG")
     def operation(conn):
+        extractor = _select_vision_extractor(extractor_mode, llm_config)
+        manifest = _vision_manifest(input_manifest)
+        options = {}
+        if extractor is not None:
+            manifest = extractor.prepare_manifest(manifest)
+            options = {"extractor": extractor,
+                       "parser_version": extractor.PARSER_VERSION}
         return ingest_image(
             conn, EvidenceStore(evidence_root), raw_bytes=image.read_bytes(),
             source_id=source_id, platform=platform, account_id=account_id,
             profile=profile.value, storage_period=storage_period, ext=ext,
-            input_manifest=_vision_manifest(input_manifest),
+            input_manifest=manifest, **options,
         )
 
     _run_m6_command(db, operation)
@@ -156,19 +192,42 @@ def vision_ingest(
 def vision_retry(
     asset_id: str,
     evidence_root: Path = typer.Option(..., "--evidence-root"),
-    input_manifest: Path | None = typer.Option(None, "--input-manifest"),
+    input_manifest: Path | None = typer.Option(
+        None, "--input-manifest",
+        help="JSON 文件路径（不是内联 JSON 字符串）；可含 crop/rotation/preprocess"),
+    extractor_mode: str = typer.Option(
+        "auto", "--extractor", help="auto：配置启用时用模型，否则 mock；也可强制 mock/llm"),
+    llm_config: Path | None = typer.Option(None, "--llm-config"),
     profile: Profile = typer.Option(Profile.COURSE),
     db: Path = typer.Option(..., "--db"),
 ) -> None:
-    """显式补证重试；同输入与第三次拒绝且不调用提取器。"""
+    """显式补证重试：只接受有实质视觉输入变化的新尝试，最多 2 次尝试记录。
+
+    - 相同终态输入指纹直接拒绝（same_input_rejected），且不调用提取器；
+      不带 --input-manifest 时按默认 manifest 计算指纹，若与上次实质输入相同
+      仍会被拒；建议显式提供有真实视觉变化的 manifest JSON 文件。
+    - 第 1 次终态后，新 manifest 必须在 crop / rotation / preprocess 等实质
+      视觉输入上真实变化，否则报 material_input_unchanged。仅切换提取器
+      （如 mock 切 llm）、模型或 prompt_version 不算实质变化；LLM 提取器不读取
+      local_candidate，不应靠乱改 local_candidate 绕过门禁。
+    - 最多 2 条尝试记录（failed 等失败终态同样计入），第 3 次报
+      attempt_limit_reached。--input-manifest 接收 JSON 文件路径而非内联 JSON。
+    - 本命令用于终态后的显式补证重试，不用于接管 running 崩溃尝试；running
+      恢复须走服务层 recover_visual_attempt 的租约与 token CAS 语义（当前 CLI
+      无对应子命令），不要用 retry 重复消费相同输入。
+    """
     from bookkeeper.evidence.store import EvidenceStore
     from bookkeeper.services.vision import BusinessReject, retry_visual_attempt
 
     del profile  # 作用域由持久化 asset 决定，参数仅为三组 CLI 共用形状。
     def operation(conn):
+        extractor = _select_vision_extractor(extractor_mode, llm_config)
+        manifest = _vision_manifest(input_manifest)
+        if extractor is not None:
+            manifest = extractor.prepare_manifest(manifest)
         return retry_visual_attempt(
             conn, EvidenceStore(evidence_root), asset_id=asset_id,
-            input_manifest=_vision_manifest(input_manifest),
+            input_manifest=manifest, extractor=extractor,
         )
 
     _run_m6_command(db, operation)
@@ -217,6 +276,74 @@ def vision_supplement_event(
         return supplement_event(
             conn, load_registry(profile), attempt_id=attempt_id,
             target_event_id=target_event_id)
+
+    _run_m6_command(db, operation)
+
+
+@llm_app.command("preflight")
+def llm_preflight(
+    config: Path | None = typer.Option(None, "--config"),
+) -> None:
+    """只检查本地配置是否完整，不发起网络请求，也不输出 API Key。"""
+    from bookkeeper.llm.config import LLMError, load_llm_settings
+    try:
+        status = load_llm_settings(config).public_status()
+    except LLMError as exc:
+        _m6_error(exc)
+    typer.echo(json.dumps(status, ensure_ascii=False, indent=2))
+
+
+@agent_app.command("ask")
+def agent_ask(
+    request: str,
+    allow_write: bool = typer.Option(
+        False, "--allow-write",
+        help="额外声明 batch_run_or_resume、pack_deliver 两个写工具；每次执行前仍须终端确认"),
+    llm_config: Path | None = typer.Option(None, "--llm-config"),
+    profile: Profile = typer.Option(Profile.COURSE),
+    db: Path = typer.Option(..., "--db"),
+) -> None:
+    """自然语言调用白名单工具；模型无 SQL/shell/直接写分录或 feedback_submit 能力。"""
+    from bookkeeper.agent.planner import LLMPlanner
+    from bookkeeper.llm.config import (
+        LLMError, load_llm_settings, require_llm_feature,
+    )
+
+    try:
+        settings = load_llm_settings(llm_config)
+        require_llm_feature(settings, "agent")
+    except LLMError as exc:
+        _m6_error(exc)
+        return
+
+    confirm_write = None
+    if allow_write:
+        risks = {
+            "batch_run_or_resume": (
+                "可能推进批次，并触发既有入账、兜底与恢复链路。"),
+            "pack_deliver": (
+                "会投递互动包、改变开放问题投递状态，并产生尝试计数与审计记录。"),
+        }
+
+        def confirm_write(tool_name: str, normalized_args: dict) -> bool:
+            preview = json.dumps(
+                normalized_args, ensure_ascii=False, separators=(",", ":"))
+            if len(preview) > 2000:
+                preview = preview[:2000] + "...（预览已截断）"
+            typer.echo(f"模型请求调用写工具：{tool_name}")
+            typer.echo(f"规范化参数预览：{preview}")
+            typer.echo("风险提示：" + risks.get(tool_name, "会写入业务状态。"))
+            try:
+                return typer.confirm("确认执行这一次写工具调用？", default=False)
+            except (EOFError, KeyboardInterrupt, typer.Abort):
+                typer.echo("")
+                raise
+
+    def operation(conn):
+        return LLMPlanner(
+            settings, allow_write=allow_write,
+            confirm_write=confirm_write).run(
+                conn, load_registry(profile), request)
 
     _run_m6_command(db, operation)
 
@@ -564,6 +691,24 @@ def issues_list(
     typer.echo(json.dumps(pack, ensure_ascii=False, indent=2))
 
 
+@issues_app.command("explain")
+def issues_explain(
+    batch_key: str = typer.Option(..., help="互动包所属批次键"),
+    llm_config: Path | None = typer.Option(None, "--llm-config"),
+    profile: Profile = typer.Option(Profile.COURSE),
+    db: Path = typer.Option(..., "--db"),
+) -> None:
+    """把确定性互动包转成易读文字，不投递、不回答、不修改问题。"""
+    from bookkeeper.llm.narrative import narrate_interaction_pack
+
+    def operation(conn):
+        pack = build_interaction_pack(
+            conn, batch_key=batch_key, registry=load_registry(profile))
+        return narrate_interaction_pack(pack, client=_llm_client(llm_config))
+
+    _run_m6_command(db, operation, readonly=True)
+
+
 @issues_app.command("answer")
 def issues_answer(
     issue_id: str,
@@ -600,6 +745,50 @@ def issues_feedback(
                              feedback_batch_id=feedback_id, answers=data)
     typer.echo(json.dumps(result, ensure_ascii=False, indent=2,
                           default=str))
+
+
+@issues_app.command("chat")
+def issues_chat(
+    batch_key: str | None = typer.Option(
+        None, "--batch-key",
+        help="互动批次键；缺省自动取最近一次投递过问题的批次"),
+    llm_config: Path | None = typer.Option(None, "--llm-config"),
+    profile: Profile = typer.Option(
+        Profile.COURSE, help="规则配置；个人账请显式传 --profile personal"),
+    db: Path | None = typer.Option(None),
+    max_rounds: int = typer.Option(
+        10, "--max-rounds", min=1, max=100,
+        help="本次会话最大互动轮数上限，达到后安全退出"),
+) -> None:
+    """本地自然语言互动会话：LLM 抽取回答 → 人工确认 → submit_feedback。"""
+    from bookkeeper.cli.chat import run_interaction_chat
+    from bookkeeper.llm.client import LLMClient
+    from bookkeeper.llm.config import (
+        LLMError, load_llm_settings, require_llm_feature,
+    )
+    from bookkeeper.services.locks import LockBusy
+
+    try:
+        settings = load_llm_settings(llm_config)
+        require_llm_feature(settings, "interaction")
+    except LLMError as exc:
+        _m6_error(exc)
+        return
+
+    conn = None
+    try:
+        conn = _conn(db)
+        registry = load_registry(profile)
+        run_interaction_chat(
+            conn, registry, client=LLMClient(settings),
+            batch_key=batch_key, max_rounds=max_rounds)
+    except ValueError as exc:
+        _m6_error(exc)
+    except (sqlite3.Error, OSError, LockBusy):
+        _m6_error(ValueError("chat_db_or_io_unavailable"))
+    finally:
+        if conn is not None:
+            conn.close()
 
 
 @reports_app.command("weekly")
@@ -665,6 +854,32 @@ def reports_annual(
             conn, registry, period=year, report_kind="annual",
             version="latest_analysis", payload=latest)
     typer.echo(json.dumps(result, ensure_ascii=False, indent=2))
+
+
+@reports_app.command("explain")
+def reports_explain(
+    period: str = typer.Option(..., help="monthly 使用 YYYY-MM；annual 使用 YYYY"),
+    kind: str = typer.Option("monthly", "--kind", help="monthly 或 annual"),
+    sealed_original: bool = typer.Option(False, "--sealed-original"),
+    llm_config: Path | None = typer.Option(None, "--llm-config"),
+    profile: Profile = typer.Option(Profile.COURSE),
+    db: Path = typer.Option(..., "--db"),
+) -> None:
+    """基于现有月报/年报 JSON 生成解读；不新增快照或修改数字。"""
+    from bookkeeper.llm.narrative import narrate_report
+    from bookkeeper.services.reports import build_annual_report, build_monthly_report
+
+    def operation(conn):
+        if kind not in {"monthly", "annual"}:
+            raise ValueError("report_kind_must_be_monthly_or_annual")
+        registry = load_registry(profile)
+        version = "sealed_original" if sealed_original else "preview"
+        report = (build_monthly_report(conn, registry, period=period, version=version)
+                  if kind == "monthly" else
+                  build_annual_report(conn, registry, year=period, version=version))
+        return narrate_report(report, client=_llm_client(llm_config))
+
+    _run_m6_command(db, operation, readonly=True)
 
 
 @periods_app.command("close-month")

@@ -42,7 +42,7 @@
 \caption{多源证据记账智能体总体架构}\label{fig:arch}
 \end{figure}
 
-这样分层是为了防止“帮用户省事”变成“让模型替用户猜账”：智能体层只通过授权工具调用批次、互动包、反馈和只读查询服务，负责在允许的动作空间里组织下一步工作、向用户解释为什么需要补证或确认，不暴露通用 SQL、任意文件写入或直接写正式分录的能力。ReAct 为规划与行动交替组织提供了设计参考\cite{yao2023react}；当前本地测试使用固定动作的 ScriptedPlanner，本地规划器尚未接入真实 LLM，灵光作为外部支付查询工具使用，因此不把查询结果表述为本地真实模型自主规划能力。
+这样分层是为了防止“帮用户省事”变成“让模型替用户猜账”：智能体层只通过授权工具调用批次、互动包、反馈和只读查询服务，负责在允许的动作空间里组织下一步工作、向用户解释为什么需要补证或确认，不暴露通用 SQL、任意文件写入或直接写正式分录的能力。ReAct 为规划与行动交替组织提供了设计参考\cite{yao2023react}；离线实验默认使用固定动作的 ScriptedPlanner，代码另提供可选 \texttt{LLMPlanner}（默认只读工具、写工具逐次终端确认且不开放 \texttt{feedback\_submit}）、截图视觉候选提取和自然语言反馈会话，均已通过离线合同验收，但真实在线模型未验证，故不把离线模拟测试表述为在线模型自主规划能力。
 
 \subsection{核心技术与功能实现}
 
@@ -75,7 +75,7 @@
 \begin{tabularx}{\linewidth}{@{}llY@{}}
 \toprule
 模块或路径 & 来源 & 实现与调整工作\\\midrule
-\texttt{src/bookkeeper/agent/} & 本项目实现 & 授权工具 Schema、调用守卫和本地 ScriptedPlanner\\
+\texttt{src/bookkeeper/agent/} & 本项目实现 & 授权工具 Schema、调用守卫、ScriptedPlanner 与可选 LLMPlanner\\
 \texttt{src/bookkeeper/services/} & 本项目实现 & 采集恢复、核账、互动、入账、退款、报告、导入、来源装配与本地调度指标\\
 \texttt{adapters/taobao\_webbridge.py} & 本项目实现 & 淘宝筛选、分页、订单卡抽取、完整性门禁与私有审计\\
 \texttt{adapters/lingguang\_cli.py} & 本项目实现 & 灵光两阶段查询、sidecar 防重、固定模板与安全异常映射\\

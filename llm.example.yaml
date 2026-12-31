@@ -1,0 +1,28 @@
+# 复制到 local-private/llm.yaml 后再启用。公开模板不要写真实 Key。
+version: 1
+enabled: false
+provider: openai_compatible
+
+# 供应商的 OpenAI 兼容 API 根地址，不要包含 /chat/completions。
+# 非回环地址只允许 HTTPS；本地模型可使用 http://127.0.0.1:端口/v1。
+base_url: "https://your-provider.example/v1"
+
+# 二选一：直接填 Key，或保留环境变量引用并导出对应环境变量。
+api_key: "${BOOKKEEPER_LLM_API_KEY}"
+
+models:
+  text: "replace-with-your-text-model"
+  vision: "replace-with-your-vision-model"
+
+features:
+  vision: true          # 截图生成候选，仍须人工确认后才入账
+  agent: true           # 自然语言编排白名单工具，CLI 默认只读
+  interaction: true     # 互动包解读与 issues chat 答案抽取（提交前仍须人工确认）
+  report: true          # 报告解读，不重新计算数字
+
+request:
+  timeout_seconds: 45
+  max_response_bytes: 1048576
+  max_output_tokens: 2048
+
+agent_max_steps: 8
