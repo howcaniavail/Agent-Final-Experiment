@@ -2,85 +2,131 @@
 
 \subsection{实验环境}
 
-\begin{table}[H]\centering\small
-\caption{本地运行环境与复现条件}
-\begin{tabularx}{\linewidth}{@{}lY@{}}
+在线命令均显式指定一次性私有 \path{--db}、视觉 \path{--evidence-root} 与 \path{--llm-config}，并设 \path{BOOKKEEPER_DB} 指向守卫路径核查是否误触默认库；测试后确认守卫库从未生成，默认 \path{llm.yaml}（0600 权限、关闭状态）未被改写。
+
+\begin{table}[!ht]\centering\small
+\caption{实验环境与复现条件}\label{tab:env}
+\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{24mm}Y@{}}
 \toprule
 项目 & 实际配置\\\midrule
-操作系统与硬件 & 当前本地回归在 macOS 开发环境执行；真实 Linux 目标主机尚未完成部署验收\\
-运行环境 & CPython 3.12.16；SQLite 3.54.1；依赖由 environment.yml 和 requirements-dev.txt 锁定\\
-模型与工具 & 默认离线实验使用 ScriptedPlanner、模拟解析器与 Typer CLI；另有可选 OpenAI 兼容 LLM 接口（离线验收通过，在线未验证）；灵光仅作外部查询实测\\
-主要依赖 & Pydantic 2.13.4、Typer 0.25.1、PyYAML 6.0.4、pytest 9.2.0、Pillow 11.3.0、tzdata 2026.6\\
-启动与输入 & 项目根目录设置 PYTHONPATH=src；合成样本位于 samples/，真实私有证据不进入课程样本\\
-代码版本 & 公开交付提交（推送后哈希由私有提交版回填）\\
+系统与依赖 & macOS 26.6.2（arm64）；CPython 3.12.16、SQLite 3.55.0（\path{.venv}）；Pydantic 2.13.4、Typer 0.25.1、PyYAML 6.0.4、pytest 9.2.0、Pillow 11.3.0、tzdata 2026.6\\
+文本模型 & \path{deepseek-chat}（\url{https://api.deepseek.com}），温度 0\\
+视觉模型 & \path{kimi-for-coding}（\url{https://api.kimi.com/coding/v1}），上游仅允许温度 1（经授权视觉用 1）\\
+请求与代理 & 调 \path{/chat/completions}，\path{max_tokens=2048}、超时 90s、响应上限 2 MiB、规划步数上限 4；本机回环代理按模型名分流并注入凭据，只做计数与硬限流、不改参数；临时测试 YAML 用后删除\\
+代码版本 & 功能冻结提交短哈希 \texttt{19cf643581e7}，标签 \texttt{v1.0.0-course}（完整哈希见下方说明）\\
+启动与回归 & 项目根目录设 \path{PYTHONPATH=src}，离线用 \path{ScriptedPlanner} 与 mock（在线用 \path{.venv/bin/python}）；回归命令为执行 \path{tools/run_regression.sh} 脚本\\
 \bottomrule
 \end{tabularx}
 \end{table}
 
-本地完整回归命令为：
+完整冻结哈希为 \path{19cf643581e7c7bf310b0816fef89ea22acd852e}，后续纯报告 docs 提交不改功能代码。云端 Debian 沙箱仅有二手转述观察（无 OpenClaw 命令且无法本地直连复验），不作 Linux 或 OpenClaw 验收。注意 \texttt{llm\ preflight} 的 \path{online_verified} 字段固定为 false（离线预检不发请求），不代表未做在线验证；在线结论以调用日志、代理计数与数据库核对为准。
 
-\begin{lstlisting}[language={}]
-PYTHONPATH=src bash tools/run_regression.sh
-\end{lstlisting}
+\subsection{系统运行与真实在线效果展示}
 
-另有一个由云端 AI 转述的 Debian 12 x86\_64 沙箱环境：Python 3.12.12、SQLite 3.40.1、glibc 2.36。该沙箱不存在 OpenClaw 命令，当前工作目录为 FUSE 文件系统，且本地无法直连复验，因此这些信息只作为风险观察，不作为 Linux 或 OpenClaw 验收结果。
+\subsubsection{默认离线确定性闭环}
 
-\subsection{系统运行与效果展示}
+不配置模型时，在全新 \path{demo.db} 注入虚构 50 元支付（\path{samples/demo_payment.json}）并两次运行周批次：首次 \path{result=completed}、\path{replay=false}，重放 \path{replay=true}、新增入账数 0，expense 分录恒为 1，0 次模型调用。图~\ref{fig:run}为依据该次真实终端输出整理渲染的展示图。
 
-从用户视角看，系统运行后的效果应当是“把一笔确定的日常消费交给它，无需逐笔手工录入或反复核对，就能在周期结果里看到 1 条正式支出，且重复执行不会多算”。当前可离线复现的合成闭环依次执行：初始化独立数据库、注入虚构支付观察（若分类已明确则无需任何用户追问）、运行周批次、重复执行同批次、查询状态。演示载荷 \path{samples/demo_payment.json} 为虚构的 50.00 元消费，所有命令显式指定独立临时 \texttt{--db}：首次批次返回 \texttt{result=completed}，同批次重放返回 \texttt{replay=true}，状态查询中正式支出分录始终为 1 条。图~\ref{fig:run}由该命令序列的真实标准输出自动渲染生成，运行期间未访问网络或真实账户。
+\begin{figure}[!ht]\centering
+\includegraphics[width=.97\linewidth,height=.275\textheight,keepaspectratio]{run.png}
+\caption{离线入账与重放幂等实测输出（真实输出整理渲染）}\label{fig:run}
+\end{figure}
 
-\shot{run.png}{合成样本端到端入账与重放幂等运行截图（独立临时数据库实测输出）}
+\subsubsection{在线小样本验证设计与结果}
 
-非结构化路径方面，历史 Markdown 支持暂存、纯只读预览、跨解析器版本重放、选择性事务提交、规则确认与初始化基线；M6A、M6B、M6C 及 M6 综合独立验收均已通过，重复暂存与重放不重复生成正式分录。
+在线验证刻意使用\textbf{合成账单与合成截图＋一次性私有库}：保护真实账单隐私与费用安全、凭已知图面真值核对幻觉、逐库比较确认前后计数。测试覆盖 5 个模型入口并检验人工确认、取消零写入、重试零成本拦截、重放与恢复。预算由代理硬上限执行（总请求不超过 40、视觉请求不超过 6）；客户端未回传 token 用量，精确费用记 unknown，不编造金额。
 
-真实外部功能按“离线实现—真实观察—区间验收”分层记录，不与本地端到端验收混合。表~\ref{tab:probe}列出截至本稿的实际范围。
+后台 S0—S7 共 12 次上游请求（11 次文本＋1 次视觉 200），加解冻前 2 次视觉温度不兼容 400（彩排与诊断探针）及前台截图会话新增 7 次（视觉 1＋文本 6），恰为代理日志 \textbf{21 次上游请求}（视觉模型 4 次、文本模型 17 次），未触发 40/6 限流。表~\ref{tab:online-cases}为后台用例实测。
 
-\begin{table}[H]\centering\small
-\caption{外部适配与真实验证结果}\label{tab:probe}
-\begin{tabularx}{\linewidth}{@{}llY@{}}
+\begin{table}[!ht]\centering\small
+\caption{真实在线小样本验证结果（S0—S7 均为合成一次性库）}\label{tab:online-cases}
+\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{20mm}>{\raggedright\arraybackslash}p{21mm}Y>{\raggedright\arraybackslash}p{10mm}@{}}
 \toprule
-对象 & 结论 & 实际观察与未验证范围\\\midrule
-淘宝离线适配 & OFFLINE\_PASS & 筛选、分页、全卡抽取、专用解析和失败门禁已实现；已完成共享非默认注册、来源装配与 CLI 显式配置\\
-淘宝真实区间 & FILTER\_NOT\_VERIFIED & 真实控件已观察，但筛选后仍有区间外日期；三次早期 capture 均作废，另一次运行因页数上限安全失败；空页、分页和正式入账未验收\\
-灵光离线适配 & OFFLINE\_PASS & 两阶段提交／取答、sidecar 防重与支付解析器已实现；已非默认注册并完成显式来源装配\\
-灵光真实查询 & REAL\_QUERY\_PARSED & 一次新查询取得17条观察；首次因未知 cot 事件警告阻断，窄白名单后原 query\_id 恢复复验无完整性问题；未独立核对账户完整性或正式入账\\
-OpenClaw & DEFERRED & 按当前交付计划暂缓；云端答复所示沙箱无 OpenClaw 命令，未验证手动触发或 Cron\\
+用例场景 & 模型/次数 & 预期与实测核对结果 & 结论\\\midrule
+S0 离线重放 & 无·0 & 预期幂等；首次完成、重放标记为真、分录恒 1 & 通过\\
+S1 只读问账 & 文本·3 & 仅调 \path{issues_list} 等只读工具并完成 & 通过\\
+S2 视觉候选 & 视觉·1 & 6 字段全对、分录 0；非实质重试零调用拦截 & 通过\\
+S3 候选确认 & 无·0 & 先阻断生成分类问题，投递答题后续跑入 1 条 & 通过\\
+S4 写门禁 & 文本·3 & 拒绝零写入（1 次）；确认建批次成功（2 次） & 通过\\
+S5 互动解读 & 文本·1 & 源哈希与 ID 集合一致，状态审计不变 & 通过\\
+S6 反馈会话 & 文本·3 & 取消零写入；确认解决恢复；闲聊零写入 & 通过\\
+S7 月报解读 & 文本·1 & 快照哈希不变，摘要与净支出不矛盾 & 通过\\
 \bottomrule
 \end{tabularx}
 \end{table}
 
-淘宝早期有限探针曾确认新版订单卡包含订单号、商户、商品摘要、日期和实付款，同时发现列表时间仅精确到日、页面无权威订单总笔数等问题。后续窄区间测试进一步表明，输入框值和按钮点击不能证明服务端筛选生效。凡不能证明请求区间完整覆盖的结果均不进入有效证据或正式账本。
+图~\ref{fig:vision-online}是真实视觉返回 JSON 的字段投影展示（原始 JSON 完整落盘，投影只筛选字段、不改模型文字）。字段置信度 0.95—0.98，自动带待复核警告，\path{promote} 前正式分录为 0；S3 中该候选因虚构商户未命中规则先阻断，经确定性投递、\texttt{issues\ answer} 与批次续跑才生成 3650 分正式分录，全程未用 SQL 改状态。注意时间格式波动：后台 S2 返回标准 ISO 格式 \path{2026-12-20T14:30:00+08:00}，图 2 独立调用则把时间中的字母 T 换成了空格——数值一致但分隔符不同，下游须归一化解析，也不能因小样本全对宣称识别准确率 100\%。
 
-\subsection{测试结果与分析}
+\begin{figure}[!ht]\centering
+\includegraphics[width=.97\linewidth,height=.275\textheight,keepaspectratio]{llm-vision-online.png}
+\caption{真实视觉模型在线候选字段投影（确认前分录为 0）}\label{fig:vision-online}
+\end{figure}
 
-测试先规定预期行为，再以实际输出判断。表~\ref{tab:test}选取覆盖核心不变量和当前边界的代表性结果。
+图~\ref{fig:chat-online}为 \texttt{issues\ chat} 终端实拍（副本仅涂白提示符的本机用户名与主机名）。第 2 轮一句答两题被映射到 \path{PE-FOOD}、\path{PE-ENTERTAIN}；输 y 后两题解决、不重新采集恢复原批次至完成态，只读核对两题 resolved、无进展计数 0、分录 2 条、本批反馈审计 3 行。第 1 轮只答 A 伙食费时界面警告未触及的 B 将被记无进展，输 n 后提示未写入数据，两题仍 pending 且计数 0。S4 输 n 时返回 \path{aborted_write_denied} 且写工具未执行。另如实记录：确认后连续两轮跳过同一问题会按内核规则记 2 次无进展（已提前警告）；图 4 至图 5 区间代理记录 4 次 DeepSeek 请求（现场多轮交互），最终库与截图一致，未见模型绕过确认。年报解读未单独在线调用，由离线测试覆盖。
 
-\begingroup\renewcommand{\arraystretch}{1.10}
-\begin{table}[H]\centering\small
-\caption{代表性测试用例与实际表现}\label{tab:test}
-\begin{tabularx}{\linewidth}{@{}l l Y Y l@{}}
+\begin{figure}[!ht]\centering
+\includegraphics[width=.97\linewidth,height=.275\textheight,keepaspectratio]{issues-chat-online.png}
+\caption{反馈会话确认后解决两题并恢复（屏幕实拍，隐藏本机用户名）}\label{fig:chat-online}
+\end{figure}
+
+\subsection{测试结果与开发过程中的关键困难及解决}
+
+\subsubsection{测试体系与最终回归结果}
+
+测试分单元、集成、崩溃恢复与对抗四层，遵循“先写预期再填实测、偏差单独归因”。关闭代理后最终全量回归 \textbf{1070 passed}（47.89s，图 7 复跑 47.14s，含 2 条既有框架弃用警告），精确对账为 927 基线＋模型测试文件 79 项＋会话测试 64 项。严格 YAML 32/32、39×190 覆盖、\texttt{pip\\ check} 与差异空白检查全过，复冻 207 文件哈希零差异。公开 ZIP（217 文件）在全新 Python 3.12 venv 实测 \textbf{1070 passed}（54.35s）、重放 1 分录、秘密扫描 0 命中。
+
+\begin{table}[!ht]\centering\small
+\caption{代表性测试：预期、实测与结论（含未通过/未测试）}\label{tab:test}
+\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{7mm}YY>{\raggedright\arraybackslash}p{14mm}@{}}
 \toprule
-编号 & 场景 & 预期行为 & 实际结果 & 通过情况\\\midrule
-T1 & 合成消费闭环 & 观察形成事项并正式入账 & 本地固定样本可完成结构化、核账、分类和入账 & 通过\\
-T2 & 重放与重复触发 & 不产生重复正式分录 & 唯一约束与恢复测试通过 & 通过\\
-T3 & 同店同额真实重复 & 两笔真实消费不被误合并 & 身份与模糊指纹边界测试通过 & 通过\\
-T4 & 分类长期未决 & 有限重提后配置化兜底 & 课程与个人配置隔离，其他事项不被阻断 & 通过\\
-T5 & 跨期退款与封存 & 原快照不改，追加调整可勾稽 & 退款、月结和年结回归通过 & 通过\\
-T6 & 图片重复与两次尝试 & 完全重复复用，低置信定向补证 & M6A 图片身份、恢复与并发测试通过 & 通过\\
-T7 & MD 错误行与预览 & 合法行保留，错误行隔离，预览零业务写 & M6B 整改与 M6 后续综合独立验收均通过 & 通过\\
-T8 & 混合日期订单 & 筛选结果含任何区间外订单即整批失败 & 新增对抗测试通过；不生成有效 capture & 离线通过\\
-T9 & 灵光恢复与防重 & 恢复原 query\_id，不因警告处置重新 ask & 真实复验确认复用原查询，未再次 ask；前后请求与正文一致，解析无完整性问题 & 有限通过\\
-T10 & 真实淘宝窄区间 & 日期筛选正确并完整覆盖请求区间 & 早期 capture 不可信；页数上限场景安全失败 & 未通过\\
-T11 & 装配与本地触发调度 & 秘密与非法 URL 拒绝；崩溃批次不误推进；周月并发互斥 & 49 项新增专项测试（含整改对抗用例）全部通过 & 离线通过\\
+编号 & 场景与预期 & 实测结果 & 结论\\\midrule
+T1 & 重放与同额两笔身份边界 & 重放分录恒 1；同额不误合并测试通过 & 通过\\
+T2 & 仅分类不明按双档兜底 & 课程/个人兜底正确且保留暂记标记 & 通过\\
+T3 & 跨期退款与历史坏行隔离 & 快照不改；\path{8.005} 坏行隔离且预览零写 & 通过\\
+T4 & 视觉重试三码与次数门禁 & 相同、非实质输入与第 3 次均被拦截 & 通过\\
+T5 & 写确认与反馈工具隔离 & S4 与伪造 \path{feedback_submit} 拒绝通过 & 通过\\
+T6 & 会话半包与对账失败 & 审查方临时库探针与 64 项会话测试通过 & 通过\\
+T7 & 淘宝筛选完整区间 & 区间外整批拒绝；真实筛选未通过 & 未通过\\
+T8 & 灵光独立核对 & 17 条自洽；预期账单未提供 & \textbf{未测试}\\
+T9 & 四周双轨/部署/压测 & 按决定暂缓；断电与压测未做 & \textbf{未测试}\\
 \bottomrule
 \end{tabularx}
 \end{table}
-\endgroup
 
-M5 阶段统一回归的历史记录为 370 项 pytest 通过；M6 冻结及首次 Git 基线前（含 239 项 M7 离线适配测试）统一回归为 878 项通过。完成 M7 共享来源装配、M8 本地离线触发调度、锁超时修复及三轮独立审查整改后，独立审查 AI 最终实跑统一回归脚本输出为 \textbf{927 passed in 45.39s}（开发侧另一次实测为 45.04s），严格 YAML 32／32 个文件通过、39 条规则与 190 个样本覆盖检查通过、\texttt{pip check} 无依赖冲突。其中 49 项新增集成与调度测试已包含在 927 项内，不与 927 相加；四个 M7 隔离测试文件单独复核为 239 项通过。上述数字只证明离线代码与合成对抗路径通过，不能据此声明真实平台或长期双轨验收通过。追加 M9 可选大模型接入与本地互动 CLI 后，独立审查方第 3 轮离线全量复跑为 \textbf{1066 passed in 47.38s}（927＋75 项模型接口测试＋64 项反馈会话测试），覆盖密钥脱敏、写确认门禁、答案白名单与确认提交、半包审计对账及视觉重试边界；真实模型在线表现仍未验证。
+\subsubsection{困难案例一：外部平台“看起来成功”比直接失败更危险}
 
-一个离线失败案例是自由格式金额\texttt{8.005}。初轮实现会把非法金额扩大为整份文件失败；修正后仅将对应行标记为\texttt{invalid\_amount}，其余合法记录继续暂存，文件级运行保留错误摘要。另一个真实失败案例更有代表性：淘宝旧列表中同时存在区间内与区间外订单时，原实现可能保留区间内的订单并返回 capture。现改为整批拒绝并记录错误码：\newline\texttt{filtered\_result\_contains\_out\_of\_range\_orders}；同时用混合日期对抗测试验证。前者体现行级隔离，后者体现区间完整性优先于表面成功率。
+\textbf{淘宝筛选假成功}：日期框、确认按钮与翻页控件均已观察到，多种输入事件与模拟点击后列表仍混入区间外日期。原 \path{_verify_and_filter()} 朴素地“本地滤掉区间外、有剩即成功”，会把旧列表子集冒充完整周期。根因是前端框值与点击成功不能证明服务端筛选生效，且页面缺权威总笔数。整改为声明筛选生效的结果混入任何区间外订单即整批拒绝（\path{filtered_result_contains_out_of_range_orders}），不产有效 capture。实测三次早期 capture 全作废，另一次页数上限安全失败；补对抗测试后失败登记缺口、不推进已验证游标、不盲目重试，宁发补证不给虚假低支出数。
 
-首次真实灵光查询则暴露了第三类问题：回答正文可解析且合计自洽，但上游新增 \texttt{turn/cot/start} 与 \texttt{turn/cot/finish} 事件，被默认警告门禁阻断。核对 CLI 源码后，实现仅对这两个生命周期事件建立白名单并保留 \texttt{explained\_warnings}，未知或混合事件仍然失败。复验恢复原 query\_id，前后请求与正文一致，未再次 ask，最终完整性问题为空。
+\textbf{灵光未知警告与恢复}：一次窄区间查询解析出 17 条自洽观察，却被“未知事件 turn/cot/finish、turn/cot/start”警告阻断。核对 CLI 1.0.0 源码确认这 2 个只是思维链生命周期事件，正文已过七列与勾稽校验；整改仅把这 2 个事件移入 \path{explained_warnings} 留痕，其余未知或混合警告仍阻断（补 4 项测试，该组 235 增至 239）。复验凭 sidecar 恢复原 \path{query_id} 取答（未二次提问），完整性问题为空，两次 capture 的请求与正文完全一致。但内部自洽不等于独立账单无漏，尚未核对账单、未正式入账。
 
-当前测试仍有明确边界：共享非默认解析器注册、来源装配与 CLI 显式入口已完成离线验收，但真实淘宝筛选、空页与分页未通过；灵光只完成一次窄区间查询，尚无独立账单预期核对完整无漏；OpenClaw 按既定决定暂缓，连续四个周批次双轨核对、Linux 目标机实机、真实断电测试及 M9 真实供应商在线模型表现均未验证。这些限制不能用测试总数抵消。
+\subsubsection{困难案例二：大模型“会聊天”不等于“能安全改账”}
+
+M9 首轮合并自测已有 984 项通过，独立审查第 1 轮仍判不通过（P1 一项 R-01、P2 五项 R-02～R-06、P3 组 R-07）。经三轮整改和在线验证，五个根因问题闭环如下：
+
+\textbf{（1）半包归因与事务边界（R-01、R2-01）}。内核每条回答自管事务，SQLite 事务不可嵌套\cite{sqliteTransaction}，外层包事务破坏合同；第 2 条或恢复失败时已可能部分落库。整改为不包外层事务、两次预检、按本包反馈 UUID 审计对账，利用“守卫审计→无进展标记→关闭审计→恢复”时序重建本包落库集、防串包。第 2 轮发现非值错误的数据库/IO/锁异常逃逸丢摘要，扩捕获四类受控异常并脱敏；对账查询自身失败标 \path{unavailable}、字段置空表示未知非零写入，立即安全收口禁止重放。64 项测试与半包探针通过。
+
+\textbf{（2）候选与警告对齐实时库（R-02、R-03）}。旧快照会把 open 或未投递项送模型，且漏掉非文字类未触及项。改为每轮查当前 pending 与投递审计构造候选、按内核口径重建警告，并补空候选零调用短路（含 R2-02 轮数口径修正）。
+
+\textbf{（3）规划器权限收口（R-05）}。初版写开关让模型接触反馈提交工具绕过会话。用户裁决永不暴露它（伪造调用按非法动作终止），写工具仅 2 个白名单且预校验后逐次确认。S4 曾出现测试驱动把参数预览误当结果判 FAIL 的偏差，改为解析末尾完整 JSON 直接重判原日志通过，未重跑模型。
+
+\textbf{（4）视觉重试指纹合同}。曾误以为换模型或 \path{prompt_version} 可重试；核查 \path{vision.py} 发现只比 4 个实质视觉输入键且提取器会覆盖 \path{prompt_version}。不改 M6 内核，修正文档与 CLI 示例（如 \path{preprocess.contrast} 改为 1.2）并补原样运行测试，在线实测拦截且 0 次调用。
+
+\textbf{（5）参数兼容与最小解冻}。冻结客户端统一温度 0 离线全过，但 \path{kimi-for-coding} 报 HTTP 400 只允许温度 1。流程主动停下推送，用户书面授权后仅改 \path{client.py} 温度映射（视觉 1、其余 0）并加 4 个测试；全新上下文审查代理复核 PASS（全量 1070 通过、Key 零泄露），仅 2 文件哈希变化后在复冻快照完成在线验证。这说明“OpenAI 兼容”不保证采样参数一致；视觉温度 1 波动更大，人工确认更不能省。本次视觉走本机订阅 OAuth 端点注入 token，公开代码仍为标准 Key 合同。
+
+\subsubsection{困难案例三：并发触发、锁超时与崩溃恢复（M7/M8 三轮审查）}
+
+M7/M8 经 R7-01～R7-13（4 项 P1、6 项 P2、3 项 P3）与 R8-01～R8-02 三轮审查闭环，四个隐蔽边界如下：
+
+\textbf{（1）锁超时失效与无锁迁移（DEFER-001、R7-09）}。原阻塞锁用 \path{LOCK_EX} 无 \path{LOCK_NB}，内核态阻塞使 Python 超时循环失效。改为始终 \path{LOCK_EX|LOCK_NB} 按单调时钟循环短睡（间隔上限 50ms）、失败关句柄，跨进程实测 \path{timeout=0.2} 在 0.2053s 返回 False。\path{open_database} 原不查迁移锁返回值，改为未获锁即关连接抛 \path{LockBusy}（M-09）。
+
+\textbf{（2）锁名与目录漂移（R7-03、R8-02）}。不同入口批次锁名不一，锁目录又随 \path{context} 参数漂移导致同批并发互斥失效。统一 \path{batch_lock_name} 哈希材料与默认锁目录 \path{locks}（位于数据库文件所在目录），CLI 与调度共用；Event 交错探针确认后进入者安全抛 \path{LockBusy}。
+
+\textbf{（3）合并月结死锁与半批（R7-02、R7-08、R8-01）}。月结内层采集未持批次锁与周批次交错或留半批。固定先月封存锁后批次锁（年结先 12 月后年）并用 \path{ExitStack} 进内层前持齐，周批次不反取封存锁故无环；来源锁占用先登记缺口再在月结前抛锁忙，不留半批。
+
+\textbf{（4）非终态盲目恢复（R7-01、R7-07、R7-10）}。采集中批次无上下文被重放会伪装完成。改为锁内校验状态与来源、拒绝月年结内部批次；解析异常转安全失败并登记缺口，均可由审查方原探针复验 \path{fixed_verified}。
+
+由此得到的工程认识是：智能体系统的可靠性主要来自状态机、事务、审计、最小权限和证据边界，而不是模型“更聪明一点”；角色分离与负面证据往往比正面演示更能决定系统是否可信。
+
+\subsection{当前未解除的限制}
+
+（1）在线仅验证合成数据、双模型小样本功能（21 次含 2 次 400），未统计识别/抽取准确率、拒答率与成本延迟，不代表长期稳定；视觉温度 1 与 OAuth 端点有特定性。（2）淘宝筛选、空页、多页未通过；灵光 17 条未独立核对、未入账；四周双轨未开启。（3）OpenClaw、Cron 与 Linux 实机暂缓（DEFER-002—007）；真实多进程压测与物理断电未做。（4）分类建议未自动接入；反馈会话仅 5 类直答且确认对未触及项记无进展（已警告）。

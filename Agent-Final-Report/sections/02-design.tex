@@ -2,102 +2,122 @@
 
 \subsection{需求分析}
 
-本项目面向的是希望定期了解自己花销、但不希望把记账变成第二份兼职的个人用户。用户的核心诉求可以概括为一句话：周期性支出尽量由系统自动汇总核对，自己只做必要的简单确认，最后得到一个金额可信、来源可追溯的消费结果。开发起点因此不是“能接多少平台接口”，而是用户在统计一周、一个月或一年支出时，哪些重复劳动最耗费精力、最容易出错。
+目标用户希望定期知道真实花销而不想把记账变成兼职，核心诉求是“少跑平台、不算错钱、不被无限追问、失败不被隐瞒”。大模型只增加交互层价值：用自然语言问账、一句中文回答多条确认项、听懂追问原因、拿到人读月报摘要，而不承担模型直接改账的风险。表~\ref{tab:requirements}给出对应关系。
 
-在没有本系统的情况下，用户要完成一次周期性支出统计，通常要分别打开消费订单平台和支付平台：逐笔确认订单是否成交、是否取消或退款、实际优惠后付了多少钱，再把这些订单与支付流水一一配对，剔除重复项并手工加总。订单显示金额与实付金额不一致、部分退款、跨月退款、储值卡抵扣或同店同额的真实两笔消费，都会让手工对账进一步放大误差。据此，本系统将需求归纳为四类用户目标：一是少打开平台、少手工录入；二是不必逐笔核对订单与支付也能把金额算对；三是不被系统无休止追问，但系统也不能替自己乱猜金额；四是外部平台出问题时，宁可被明确告知某区间待补证，也不被错误的“零支出”或“已完整”误导。
-
-用户与系统的职责边界由此确定：系统自动完成原始证据留存、字段解析、跨源核账、确定性去重、规则与先例分类、退款分配和周期汇总；用户只处理少数真正需要人判断的问题，并以集中确认包的方式一次作答。确认结果同样受程序约束——非法分类、过期版本或无关回答不会被直接当成解决。表~\ref{tab:requirements}把这些需求与对应系统行为及可验证条件逐一对应。
-
-\begin{table}[H]\centering\small
-\caption{从个人用户痛点出发的需求与验证条件}\label{tab:requirements}
-\begingroup\renewcommand{\arraystretch}{1.14}
-\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{27mm}YY@{}}
+\begin{table}[!ht]\centering\small
+\caption{用户痛点、系统分工与可验证条件}\label{tab:requirements}
+\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{25mm}YY@{}}
 \toprule
-用户需求与原痛点 & 系统替用户完成的工作与用户负担 & 可验证条件\\\midrule
-少跑平台、不逐笔记账 & 自动汇总支付与订单候选并核账分类，确定事项直接入账；只把少数不确定项聚合成一次互动确认包 & 已知分类的确定消费自动 \texttt{posted}；用户反馈经校验与下游重算后才计为解决\\
-不逐笔核对订单与支付 & 区分观察、经济事项和正式分录三层身份；优先按稳定平台标识或商户订单号关联，实付优先入账 & 重复采集与同批次重放不新增正式分录；同店同额的真实两笔消费不被误合并\\
-金额不能多算或漏算 & 订单显示金额与实付差额单独留证；退款作为独立事项和抵减分录分配，追加调整不篡改已封存快照 & 金额未决不猜数；全额、部分及跨期退款可勾稽，\texttt{sealed\_original} 不被原地覆盖\\
-失败时不想被当成“没花钱” & 登录失效、超时、筛选不可信、截断或解析异常时登记覆盖缺口，只生成对应来源区间的定向补证 & 失败不解释为零支出、不推进 \texttt{validated\_cursor}；未解决开放缺口使月结只能例外封存或阻断伪完成\\
-不被无限追问、也不被瞎猜 & 同一问题初次后最多重提两次；仅分类不明按课程／个人配置有限兜底；月结设 7 天最终宽限收敛遗留 & 达到上限有明确处置而非永久等待；已知支出不因未回复消失，也不虚构未知交易或金额\\
-历史数据与规则先看清再入账 & 图片候选显式提交，历史 Markdown 先暂存与纯只读预览、人工金额显式确认，导入规则确认后激活 & 预览与暂存不产生正式分录；重复导入按稳定键去重；未确认规则不改变正式分类\\
-隐私与两套口径不混用 & 原始证据私有保存、Cookie 不进库；课程与个人规则档案隔离；真实来源须显式配置，秘密键值在装配前拒绝 & 未授权工具调用无副作用；course／personal 类目与兜底不串用；含秘密配置拒绝时不建私有运行目录\\
+用户诉求 & 系统工作与用户负担 & 可验证条件\\\midrule
+少跑平台不逐笔记账 & 自动核账分类，少数疑问集中一次确认 & 已知消费自动入账；重放分录不增\\
+跨源对账不多算漏算 & 三层身份关联、实付入账、退款调整不改原快照 & 同额两笔不合并；金额未决不猜数\\
+失败不等于没花钱 & 超时或筛选不可信登记缺口并定向补证 & 失败不记零、不推进已验证游标\\
+少被打扰也不被瞎猜 & 最多重提两次；仅分类不明兜底；7 天宽限 & 金额或属性不明绝不走兜底\\
+截图与历史先确认 & 视觉候选须人工确认；历史文档先预览 & 候选与预览阶段分录为 0\\
+自然语言不改账权 & 模型问账、解释、摘要与确认会话辅助 & 规划器不开放反馈提交；解读只读\\
+隐私与口径不串用 & 证据私有保存；课程/个人档案隔离 & 拒秘密配置；两档兜底不混用\\
 \bottomrule
 \end{tabularx}
-\endgroup
 \end{table}
 
-\subsection{系统总体架构}
+\subsection{系统总体架构与受控模型位置}
 
-图~\ref{fig:arch}展示为兑现上述分工而设计的模块关系。适配器与解析器负责把分散在平台、截图和文档中的原始内容转成候选观察；确定性服务负责保存证据、核账去重、分类入账和生成报告；智能体与用户交互的接触面收敛为集中确认包——用户只回答少数不确定项，确认后再回流到确定性重算与入账流程。
+图~\ref{fig:arch}实线主干为确定性数据流：外部工具（淘宝 WebBridge、灵光 CLI）与本地输入经适配器、受限解析器转为字段候选，原始证据先落盘再进入三层身份核账与双游标控制，随后经分类与反馈门禁生成正式分录、退款和封存报告，状态存于 SQLite 与文件证据库。虚线右侧模型层只交换图片、互动包/报告 JSON、工具 Schema 与结果、用户原话，输出一律是候选或派生文字，须穿过人工确认与内核门禁。
 
-\begin{figure}[H]\centering
-\begin{tikzpicture}[every node/.style={font=\small},box/.style={draw=ink,fill=blue!3,minimum height=9mm,text width=118mm,align=center},arr/.style={-{Stealth},draw=ink,thick}]
-\node[box](a) at (0,0){订单／支付适配器、图片与历史 Markdown 输入};
-\node[box](b) at (0,-1.35){受限解析器：字段候选、置信度、警告、来源定位};
-\node[box](c) at (0,-2.70){原始证据库＋结构化校验＋双游标与覆盖缺口};
-\node[box](d) at (0,-4.05){去重核账→集中确认包（用户只答少数问题）→确定性入账／退款／报告};
-\node[box](e) at (0,-5.40){SQLite：状态机、唯一约束、审计与恢复；本地文件：原始证据};
-\draw[arr](a)--(b);\draw[arr](b)--(c);\draw[arr](c)--(d);\draw[arr](d)--(e);
+\begin{figure}[!ht]\centering
+\begin{tikzpicture}[
+  font=\footnotesize,
+  mainbox/.style={draw=ink,fill=blue!3,minimum height=12mm,text width=68mm,align=center,inner sep=2.5pt},
+  llmbox/.style={draw=ink,dashed,fill=black!3,minimum height=62mm,text width=36mm,align=left,inner sep=3.5pt},
+  arr/.style={-{Stealth},draw=ink,thick},
+  darr/.style={-{Stealth},draw=ink,dashed,thick},
+  lbl/.style={font=\scriptsize,inner sep=0.5pt}
+]
+\node[mainbox] (a) at (-1.9,0) {\textbf{多源输入与适配器}\\WebBridge／灵光 CLI／JSON／截图／Markdown};
+\node[mainbox] (b) at (-1.9,-1.95) {\textbf{受限解析与原始证据层}\\Schema 校验、版本解析、哈希落盘};
+\node[mainbox] (c) at (-1.9,-3.90) {\textbf{三层身份核账与双游标}\\去重核账、覆盖缺口与游标门禁};
+\node[mainbox] (d) at (-1.9,-5.85) {\textbf{分类互动与确定性内核}\\规则先例、分录退款、月年封存};
+\node[mainbox] (e) at (-1.9,-7.80) {\textbf{状态存储与本地调度}\\SQLite 事务审计＋文件库；六类触发};
+\draw[arr] (a) -- (b) node[lbl,midway,right=1mm]{原始证据};
+\draw[arr] (b) -- (c) node[lbl,midway,right=1mm]{观察候选};
+\draw[arr] (c) -- (d) node[lbl,midway,right=1mm]{核账事项};
+\draw[arr] (d) -- (e) node[lbl,midway,right=1mm]{分录审计};
+\draw[arr] (e.west) -- ++(-4.5mm,0) |- (a.west);
+
+\node[llmbox] (llm) at (4.25,-3.90) {\centering\textbf{受控模型增强层}\par\vspace{2pt}\raggedright
+\textbf{5 个模型入口：}\\
+$\bullet$ 视觉提取与重试\\
+$\bullet$ 工具规划 ask\\
+$\bullet$ 反馈会话 chat\\
+$\bullet$ 互动与报告解读\\[3pt]
+\textbf{硬边界：}只经白名单工具与严格 Schema；不直连分录、金额、游标或封存。};
+\draw[darr] (b.east) -- (b.east -| llm.west);
+\draw[darr] (llm.west |- d.east) -- (d.east);
 \end{tikzpicture}
-\caption{多源证据记账智能体总体架构}\label{fig:arch}
+\caption{多源核账与受控大模型分层架构（左侧回路为查询与触发）}\label{fig:arch}
 \end{figure}
 
-这样分层是为了防止“帮用户省事”变成“让模型替用户猜账”：智能体层只通过授权工具调用批次、互动包、反馈和只读查询服务，负责在允许的动作空间里组织下一步工作、向用户解释为什么需要补证或确认，不暴露通用 SQL、任意文件写入或直接写正式分录的能力。ReAct 为规划与行动交替组织提供了设计参考\cite{yao2023react}；离线实验默认使用固定动作的 ScriptedPlanner，代码另提供可选 \texttt{LLMPlanner}（默认只读工具、写工具逐次终端确认且不开放 \texttt{feedback\_submit}）、截图视觉候选提取和自然语言反馈会话，均已通过离线合同验收，但真实在线模型未验证，故不把离线模拟测试表述为在线模型自主规划能力。
+采用“模型增强＋确定性内核”是因为模型输出有抽样波动，而账务要求金额精确到分、重放幂等。ReAct 与 Toolformer 的工具调用研究\cite{yao2023react,schick2023toolformer}提供了规划参考，但本项目把循环限制在白名单动作空间。默认离线仍用 \texttt{ScriptedPlanner} 与 mock；M9 已实现可选 \texttt{LLMPlanner} 与统一客户端并完成真实 API 合成数据小样本验证，不再停留在“尚未接入真实 LLM”。支撑“不多算、不漏算”的建模底线为：观察、经济事项、分录三层身份（\path{Observation} 等）分离，\path{response_hash} 只验响应完整不作交易身份；去重稳定标识优先，dHash 与相似金额等模糊特征只生成疑似候选、绝不自动合并删除；金额一律整数分禁浮点汇总，区间左闭右开、消费按支付时间归属；\path{capture_cursor} 在原始证据落盘后推进，\path{validated_cursor} 仅在连续区间校验通过后推进且不越过未清缺口。
 
-\subsection{核心技术与功能实现}
+\subsection{核心技术与大模型接入设计}
 
-\subsubsection{结构化输出与版本化解析}
+确定性内核六类机制（代码在 \path{src/bookkeeper/services/}）：一是版本化解析（\path{structuring.py}），绑定解析器版本，解析异常安全失败并登记缺口。二是平台隔离适配门禁：淘宝（\path{taobao_webbridge.py} 位于 \path{adapters/}）复用登录态不导出 Cookie，抽整页卡并核验筛选翻页证据，区间外整批失败；灵光（\path{lingguang_cli.py}）分两阶段提交取答，sidecar 存标识，失败只能恢复原 \path{query_id} 取答。三是授权工具（\path{agent/tools.py}）前后校验 Schema 并写审计，靠 SQLite 约束与检查点支持重放恢复。四是条件互动（\path{interaction.py}）按周期分区集中展示，单事项异常只阻断自身。五是追加式退款与封存（\path{refunds.py}、\path{periods.py}、\path{annual.py}），原分录不可变，年结先处置上年 12 月再清算未决项。六是本地六类调度触发（\path{scheduling.py}、\path{metrics.py}）：预检、周批次、月结、年结、手动重放与恢复，周月同日共享采集批次，指标只读重算。
 
-订单和支付记录经过 Pydantic 等 Schema 校验，金额使用整数分，时间区间采用左闭右开。解析结果保留字段来源、置信度、警告和原始定位。每次解析绑定 \texttt{parser\_version}；修复解析器后追加新的解析运行，不覆盖旧终态。历史 Markdown 的 \texttt{record\_key} 只由原文件的行范围和原文生成，避免展示字段变化破坏记录身份。
+模型统一配置由私有 YAML（模板 \path{llm.example.yaml}）与环境变量引用 Key 控制，公开默认关闭（\texttt{enabled:\ false}），不发请求。加载器（\path{src/bookkeeper/llm/config.py}）拒绝重复键、未知字段、非回环 HTTP 等非法项。客户端（\path{client.py}）用标准库 HTTP 向根地址追加 \path{/chat/completions} 发请求、不引模型 SDK；设超时（1—120s）、响应字节与 token 上限，不自动重试；JSON 拒重复键与非有限数值并兼容 Markdown 围栏；错误为稳定脱敏码；Key 只进 Authorization 头。文本温度 0，视觉因上游限制经授权用 1（见 3.3 节）。上传范围明确：视觉发处理后最长边不超过 2048 像素的图片；规划发请求、工具 Schema 与结果；会话发候选摘要、当前类目映射与原话；解读发对应 JSON。
 
-\subsubsection{真实平台隔离适配与完整性门禁}
-
-淘宝隔离适配器通过本机 WebBridge 复用用户已登录的浏览器，不读取或导出 Cookie。生产 transport 写入请求起止日期后，只有在回读值一致、页面加载结束且订单卡指纹变化或页号重置时才继续；翻页同样需要目标页号和内容变化证据。适配器抽取当前页全部订单卡，不以“前几条”代替完整页面，并逐页检查游标、页码、加载状态和卡片字段。对于已声明筛选生效的结果，任何区间外订单都会使整批失败；只有明确的空结果文案才能形成空区间声明。上述控制流已由合成页面和 fake \texttt{\_call} 测试覆盖，但真实筛选与分页仍须单独验收。
-
-灵光隔离适配器把支付查询分为提交和取答两个阶段。首次提交前将本地请求标识、上游会话和查询标识写入私有 sidecar；网络超时、待确认或取答失败后只能恢复原 \texttt{query\_id}，不得因更换本地运行标识而重新提问。固定查询模板要求返回区间、七列明细、笔数和合计，专用解析器再校验时区、逐行区间、金额精度、显式空声明以及笔数与合计勾稽。上游警告默认阻断；实测确认的 \texttt{turn/cot/start} 与 \texttt{turn/cot/finish} 仅移入 \texttt{explained\_warnings} 留痕，其他未知或混合事件仍然失败。文本内部自洽仍不能证明上游绝无漏笔，因此真实结果还需与已知区间或双轨记录核对。
-
-两类真实验证统一使用一次性私有运行器，原始 capture 和 sidecar 仅写入 \texttt{local-private/validation/}，不连接正式数据库、游标或账本，公开输出只含脱敏元数据与证据哈希。两个真实解析器现已非默认注册到共享结构化器（mock 仍为默认），并通过显式来源配置接入既有采集、证据与双游标链路；来源装配在构建期不发起网络或子进程调用，强制拒绝秘密字段、非本机回环 WebBridge 地址与项目内非忽略目录。离线装配通过仍不等于真实平台区间验收通过。
-
-\subsubsection{授权工具调用与持久状态}
-
-工具层使用输入、输出 Schema 和权限声明。调用前先拒绝未授权工具及非法参数，调用后再校验输出并写审计。批次、查询、问题、经济事项和周期分别维护状态；SQLite 事务、唯一约束和检查点共同支持重放、故障恢复与并发幂等。正式分录不依赖模型临时判断。
-
-\subsubsection{条件互动与有限尝试}
-
-集中确认直接服务于减少用户打扰：只有金额、消费属性、分类或重复关系确实不明确时才生成问题，互动包按本周、上月和更早周期把遗留疑问合并展示，而不是边采集边逐笔打断用户。同一问题在初次提问后最多重提两次；仅分类不明时可按配置兜底，金额或交易真实性不明时绝不伪装成确定支出。单笔异常默认只阻断关联事项，其余确定事项继续入账并出现在周期汇总中。
-
-\subsubsection{追加式调整与报告勾稽}
-
-原消费分录不可变，退款形成独立事项和抵减／调整分录。月结设置最终宽限，封存后保留原始快照；新证据通过追加调整和最新分析视图反映。年结对仍未解决的已知事项生成最终处置包，避免长期无反馈造成永久遗漏。本地调度层提供预检、周批次、月结、年结、手动重放和恢复六类确定性触发入口：周月同日共享一次采集批次，1 月 1 日年结先核验并完成上年 12 月封存，手动重放仅进入允许状态的普通批次且不重新采集，运行指标由数据库与审计表只读重算。
-
-\begin{table}[H]\centering\small
-\caption{主要模块与本人工作}\label{tab:reuse}
-\begin{tabularx}{\linewidth}{@{}llY@{}}
+\begin{table}[!ht]\centering\small
+\caption{五个真实模型入口的职责、门禁与代码位置}\label{tab:llm-entries}
+\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{36mm}>{\raggedright\arraybackslash}p{30mm}Y@{}}
 \toprule
-模块或路径 & 来源 & 实现与调整工作\\\midrule
-\texttt{src/bookkeeper/agent/} & 本项目实现 & 授权工具 Schema、调用守卫、ScriptedPlanner 与可选 LLMPlanner\\
-\texttt{src/bookkeeper/services/} & 本项目实现 & 采集恢复、核账、互动、入账、退款、报告、导入、来源装配与本地调度指标\\
-\texttt{adapters/taobao\_webbridge.py} & 本项目实现 & 淘宝筛选、分页、订单卡抽取、完整性门禁与私有审计\\
-\texttt{adapters/lingguang\_cli.py} & 本项目实现 & 灵光两阶段查询、sidecar 防重、固定模板与安全异常映射\\
-\texttt{src/bookkeeper/storage/} & 本项目实现 & SQLite 迁移、事务、唯一约束和状态持久化\\
-\texttt{rules/、spec/、samples/} & 本项目设计 & 双配置规则、字段契约、合成样本与覆盖矩阵\\
-\texttt{历史参考/} & 历史探针材料 & 仅参考页面结构；不直接导入正式模块，不沿用明文登录态备份，且不进入公开交付白名单\\
+入口与代码位置 & 模型职责 & 硬门禁与写边界\\\midrule
+视觉 \path{vision} 子命令\newline ingest/retry（\path{llm/vision.py}） & 提商户、金额分等候选 & 待复核警告；人工 \path{promote}；最多 2 次且须实质输入变化\\
+规划 \texttt{agent\ ask}\newline（\path{agent/planner.py}） & 选白名单工具规划 & 默认 5 只读工具；加写开关仅 2 写工具逐次确认；禁反馈提交\\
+反馈 \texttt{issues\ chat}\newline（\path{cli/chat.py}） & 5 类 pending 抽答案 & 严格白名单、两次预检、未触及警告；确认交内核，异常对账\\
+互动 \texttt{issues\ explain}\newline（\path{llm/narrative.py}） & 包转人读说明 & 核对 issue ID 集合一致；只读不改状态快照\\
+报告 \texttt{reports\ explain}\newline（同 \path{narrative.py}） & 派生报告摘要 & 附源哈希；不重算金额、不改快照\\
 \bottomrule
 \end{tabularx}
 \end{table}
 
-下面的核心逻辑摘录自\texttt{src/bookkeeper/agent/tools.py}（为控制篇幅简化异常文本），体现工具调用的前置校验和输出合同检查：
+表~\ref{tab:llm-entries}代码均在 \path{src/bookkeeper/} 下。补充几条表外关键合同：视觉 \texttt{auto} 模式在开关关闭时沿用 mock，但强制 \texttt{-{}-extractor\ llm} 或开关开启而配置缺失时直接失败，绝不回退 mock 伪装成功，失败终态同样占 2 次额度（\path{attempt_limit_reached}）。第 2 次 \texttt{vision\ retry} 只比较实质输入键 \path{crop}、\path{rotation}、\path{preprocess}、\path{local_candidate}：指纹相同报 \path{same_input_rejected}，仅换模型或 \path{prompt_version} 报 \path{material_input_unchanged}。规划器默认 5 个只读工具（\path{pack_preview}、\path{batch_status}、\path{event_show}、\path{issues_list}、\path{coverage_status}）仍写 \path{agent_tool} 审计；写工具 \path{batch_run_or_resume} 与 \path{pack_deliver} 的 \path{confirm_write} 默认否、无 \path{--yes} 开关，拒绝/EOF/中断返回 \path{aborted_write_denied}。工具结果用 \path{<untrusted_tool_result>} 包裹声明不可信，防御间接提示注入与过度代理\cite{abdelnabi2023prompt,owasp2025llm}。
+
+自然语言写反馈只有 \texttt{issues\ chat} 一条模型路径：仅当前 pending 且有本批投递审计的 5 类问题（分类、先例冲突、消费属性未知、金额未知、入账门禁未达）进入抽取，\path{category}、\path{consumption_kind}、\path{amount_minor} 三主字段恰含其一；先例范围仅单笔或场景两种，由内核存先例而不写规则注册表。每次候选生成新 \path{fb-chat-} 标识，两次实时预检；警告集合按内核口径重建（本批投递、仍 pending 且未触及，含关联歧义等不可文字直答项并注明仅提示计数）。确认后调 \path{submit_feedback}，不包外层事务，由内核逐条自管事务、记无进展与关闭审计后恢复批次。提交抛受控异常时按本批 UUID 审计区分已关闭仅恢复未完、部分已应用未关闭、首条前无本包写入三种情况；对账查询自身再失败则标 \path{unavailable}、字段全空值表示未知（非零写入）并以数据库异常原因立即结束；外层统一脱敏退出码 2 报错（完整错误码合同见 \path{src/bookkeeper/cli/chat.py}）。
+
+下面代码行摘自 \path{src/bookkeeper/agent/tools.py} 的 \texttt{call\_tool} 与 \path{planner.py} 的写分支（省略号为非相邻行节略）：
 
 \begin{lstlisting}[basicstyle=\footnotesize\ttfamily]
-def call_tool(conn, registry, name, args=None):
-    if not isinstance(name, str): raise ToolError("invalid name")
-    spec = TOOLS.get(name)
-    if spec is None: raise ToolError("unauthorized tool")
-    payload = spec.input_model.model_validate(args or {})
-    result = spec.invoke(conn, registry, payload)
-    spec.output_model.model_validate(result)
-    audit(conn, action="agent_tool", result=f"{name}:ok")
-    return result
+# tools.py: call_tool
+spec = TOOLS.get(name)
+payload = spec.input_model.model_validate(args or {})
+result = spec.invoke(conn, registry, payload)
+spec.output_model.model_validate(result)
+# planner.py: LLMPlanner
+if action.tool not in self.allowed_tools:
+    return self._invalid(trace, safe_tool)
+if not approved:
+    return {"status": "aborted_write_denied", "trace": trace}
 \end{lstlisting}
 
-该实现将未授权调用阻挡在业务服务之前；真实错误信息在正式代码中使用稳定机器可读形式，避免把原始输入或敏感内容拼入普通日志。
+课程 \texttt{course} 为 15 个支出类目（另 3 个保留类目），个人 \texttt{personal} 为 18 支出加 3 收入类目（另 1 个保留类目），严格隔离。D001 规定仅分类达上限且金额/属性确定时，课程兜底“待分类支出”（\path{SYS-UNCLASSIFIED-EXPENSE}），个人兜底“备用金”（\path{PE-RESERVE}）且都保留 \path{provisional} 暂记标记；D002 区分猫超卡 0 元单有无实扣证据，充值不重复记支出。
+
+项目未直接拷贝课程第 2—6 章示例的 \path{inherit/} 骨架，而是借鉴其 ReAct、工具封装与状态外置思想独立实现 \path{src/bookkeeper/}。本人工作性质统一为：\textbf{本人提出需求与规则、确定接口与验收口径并做裁决，AI 辅助实现，经独立审查整改后冻结}，不虚构成纯手工逐行编码（见表~\ref{tab:reuse}）。
+
+\begin{table}[!ht]\centering\small
+\caption{主要模块、来源与本人工作}\label{tab:reuse}
+\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{41mm}>{\raggedright\arraybackslash}p{25mm}Y@{}}
+\toprule
+模块或路径（均在仓库内） & 来源／性质 & 实现内容与本人职责\\\midrule
+\path{rules/}、\path{spec/}、\path{samples/} & 本人定规则 & 39 规则与 190 样本矩阵；AI 整理 YAML\\
+\path{src/bookkeeper/services/} 内核服务 & 独立实现 & 本人冻结 v2.0 不变量；AI 编码审查后冻结\\
+\path{taobao_webbridge.py} 与灵光适配 & 新增隔离适配 & 本人授权验证区间；AI 实现门禁与 sidecar\\
+\path{agent/tools.py} 与 \path{planner.py} & 借鉴课程自建 & 本人裁定权限；AI 实现工具守卫与规划器\\
+\path{llm/} 包与 \path{cli/chat.py} & M9 新增模型层 & 本人选模型、授权解冻；AI 实现客户端会话\\
+\path{image_processing.py} 等调度文件 & M7—M9 扩展 & 本人批准离线范围；AI 实现锁、调度与预处理\\
+\path{storage/}、\path{state/}、\path{tests/} & 独立实现 & AI 写迁移状态机与测试；本人核验证据\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+项目按规格先行、逐级冻结推进：M0 定 39 规则×190 样本矩阵与 v2.0 十三条不变量；M1—M6 依次冻结采集解析、核账、互动入账、月年结报告、截图候选（M6A）与历史导入（M6B/M6C）；M7 离线装配、M8 本地调度锁指标，M9 追加模型层并另行授权在线验证。坚持确定性优先、双配置隔离、有限循环、证据不可篡改与默认离线可复现。
+
+协作实行角色分离：（1）\textbf{用户（裁决者）}定痛点口径与不变量，裁决权限收口、暂缓项、温度解冻与预算推送。（2）\textbf{开发 AI}按批准范围编码自测，守不改内核、不改旧测试预期等停止线。（3）\textbf{独立审查 AI}在全新上下文只读核查“规则→Schema/约束→代码→正常与对抗测试→输出→文档”链，自写子进程崩溃、并发交错、半包故障探针，P0—P3 问题全部 \path{fixed_verified} 才放行；M7/M8 与 M9 均三轮闭环，解冻后另做独立复核。（4）\textbf{发布门禁}登记证据台账、按白名单同步并扫描秘密，全新 venv 从 ZIP 复跑测试；过程文档不进公开包。

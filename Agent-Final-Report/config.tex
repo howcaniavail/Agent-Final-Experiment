@@ -1,19 +1,17 @@
 \usepackage[a4paper,textwidth=5.5in,textheight=9in,centering]{geometry}
 \usepackage{float,graphicx,booktabs,tabularx,xcolor,listings,fancyhdr,tikz}
-\usetikzlibrary{arrows.meta}
+\usetikzlibrary{arrows.meta,positioning}
 \usepackage[numbers,sort&compress]{natbib}
+\usepackage{xurl}
 \usepackage{hyperref}
 \definecolor{ink}{HTML}{161616}
 \definecolor{hint}{HTML}{285E94}
-\hypersetup{colorlinks=true,allcolors=hint}
+\hypersetup{colorlinks=true,allcolors=ink}
 \pagestyle{plain}
-\ctexset{section={format=\heiti\zihao{4}\color{ink},beforeskip=12pt,afterskip=6pt},
-subsection={format=\heiti\zihao{-4},beforeskip=8pt,afterskip=3pt}}
-\renewcommand{\arraystretch}{1.22}
+\ctexset{section={format=\heiti\zihao{4}\color{ink},beforeskip=10pt,afterskip=5pt},
+subsection={format=\heiti\zihao{-4},beforeskip=7pt,afterskip=3pt},
+subsubsection={format=\heiti\zihao{-4},beforeskip=5pt,afterskip=2pt}}
+\renewcommand{\arraystretch}{1.2}
 \newcolumntype{Y}{>{\raggedright\arraybackslash}X}
-\newcommand{\guide}[1]{{\color{hint}#1}}
-\newcommand{\shot}[2]{\begin{figure}[H]\centering
-\IfFileExists{#1}{\includegraphics[width=.85\linewidth,height=.33\textheight,keepaspectratio]{#1}}{\fbox{\parbox[c][27mm][c]{.88\linewidth}{\centering\guide{请将脱敏后的运行截图上传为 \texttt{#1}\\重新编译后此处将显示图片}}}}
-\caption{#2}\label{fig:run}\end{figure}}
-\lstset{language=Python,basicstyle=\small\ttfamily,keywordstyle=\color{hint}\bfseries,stringstyle=\color{teal},backgroundcolor=\color{blue!3},frame=single,rulecolor=\color{blue!15},breaklines=true,showstringspaces=false,columns=fullflexible}
+\lstset{language=Python,basicstyle=\footnotesize\ttfamily,keywordstyle=\bfseries,stringstyle=\color{ink},backgroundcolor=\color{black!4},frame=single,rulecolor=\color{black!20},breaklines=true,breakatwhitespace=false,showstringspaces=false,columns=fullflexible,keepspaces=true}
 \raggedbottom

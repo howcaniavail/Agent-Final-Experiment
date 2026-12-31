@@ -3,23 +3,30 @@
 % 首页至第4章末最多16页，参考文献另起页且不计入。
 \documentclass[UTF8,fontset=fandol,zihao=-4,linespread=1.5]{ctexart}
 \input{config}
-\newcommand{\pending}[1]{{\color{hint}【待最终核验：#1】}}
 \begin{document}
 \noindent\rule{\linewidth}{3.6pt}\par
 \begin{center}
-{\heiti\zihao{2}\color{ink}面向周期性个人支出管理的多源证据记账智能体\par}
+{\heiti\zihao{2}\color{ink}面向周期性个人支出管理的多源核账与受控交互智能体\par}
 \noindent\rule{\linewidth}{1pt}\par
 {\heiti 国家开放大学《智能体基础》结课实验报告}\par
-姓名\pending{填写}\qquad 学号\pending{填写}\qquad 专业\pending{填写}\\
-学习中心\pending{填写}\\
-{\small GitHub\quad\url{https://github.com/howcaniavail/Agent-Final-Experiment}\\
-Overleaf\quad\texttt{TODO-FINAL-OVERLEAF-READONLY}}
+\vspace{2pt}
+% BEGIN_PRIVATE_IDENTITY
+姓名\quad（公开源稿略）\qquad 学号\quad（公开源稿略）\qquad 专业\quad（公开源稿略）\\
+学习中心\quad（公开源稿略）
+% END_PRIVATE_IDENTITY
+\par
+{\small GitHub\quad\url{https://github.com/howcaniavail/Agent-Final-Experiment}\par}
+{\small
+% BEGIN_OVERLEAF_LINK
+Overleaf\quad 只读链接见随附私有提交版（公开源稿不嵌入私有链接）
+% END_OVERLEAF_LINK
+\par}
 \end{center}
 \begin{center}\heiti 摘要\end{center}
 \begin{quotation}\small
-个人用户想定期知道自己的实际花销，却常被多平台逐笔对账和手工记账拖累：订单金额、实付金额与退款口径不一，漏记和重复又难以察觉。本文以此为出发点，设计并实现一个本地优先的多源证据记账智能体，目标是把采集、查重、跨源核账和周期汇总交给系统，让用户只对少数不确定事项做集中确认。系统以适配器和受限解析器接收订单、支付、图片与历史文档，以 SQLite 保存原始证据索引、状态机与账本；智能体只能在授权工具边界内组织批次、解释异常和投递互动包，正式入账、退款分配与月结年结由确定性程序执行。仅分类不明时允许有限配置兜底，金额或区间不完整时不猜数、不把失败解释为零支出。当前 M0—M6 已冻结验收，M7 离线来源装配、M8 本地离线调度及追加的 M9 可选大模型接入与本地互动 CLI 均已通过本地离线验收，统一离线回归为 1066 项测试全部通过（其中 M9 新增 139 项）；真实在线模型尚未验证。真实适配已完成非默认解析器注册与命令行显式接线；真实淘宝窄区间筛选因结果不可信被安全门禁阻断，真实灵光完成一次窄区间查询与原标识恢复（17 条观察内部自洽）但尚待独立账单核对，长期双轨与 OpenClaw 按当前决定暂缓。
+个人用户在周末或月末汇总花销时，常受跨平台对账繁琐、标价与实付口径不一、退款交织、同店同额误判及平台故障被误当零支出等困扰。本文设计并实现多源证据记账智能体，将采集核对、去重入账、退款与封存交由本地确定性内核执行，仅把少数不确定事项聚合为集中确认包；并以受控大模型增强视觉候选、白名单工具规划、自然语言反馈与派生文字解读，模型不直接写分录或推进游标。离线统一回归 1070 项测试全部通过；以合成凭证在真实 API 上完成 5 个模型入口的小样本验证，21 次上游请求下确认与幂等门禁有效。真实淘宝日期筛选仍未通过，灵光结果待独立账单核对，长期双轨与 OpenClaw 暂缓。
 \end{quotation}
-\noindent\textbf{关键词}\quad 个人周期记账，多源核账，条件互动，智能体工具调用，SQLite
+\noindent\textbf{关键词}\quad 多源支出核账，集中确认，确定性内核，工具调用，受控大模型
 
 \input{sections/01-introduction}
 \input{sections/02-design}
