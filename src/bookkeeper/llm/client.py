@@ -79,7 +79,7 @@ class LLMClient:
         payload = {
             "model": model,
             "messages": messages,
-            "temperature": 0,
+            "temperature": 1 if feature == "vision" else 0,
             "max_tokens": max_output_tokens or self.settings.request.max_output_tokens,
         }
         body = json.dumps(payload, ensure_ascii=False,

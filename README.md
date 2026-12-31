@@ -89,9 +89,9 @@ python -m pip check
 2. YAML 严格解析与重复键检查；
 3. 规则—合成样本覆盖矩阵只读检查。
 
-脚本不会生成覆盖文件。**当前含可选 M9 大模型接入与 `issues chat` 的版本已通过第 3 轮本地离线独立复验**，全量 pytest **`1066 passed`**（独立审查方实测 `1066 passed in 47.38s`），构成为 M7/M8 离线基线 **927** 项＋四个 `test_llm_*.py` 合计 **75** 项（`75 passed in 2.37s`）＋`test_feedback_chat.py` **64** 项（`64 passed in 1.24s`），即 M9 新增离线测试 **139 项**；严格 YAML **32／32** 通过、39 条规则与 190 个样本覆盖检查通过、`python -m pip check` 输出 `No broken requirements found.`、`git diff --check` 无错误。
+脚本不会生成覆盖文件。**当前含可选 M9 大模型接入与 `issues chat` 的版本已完成最新离线全量回归**：实测全量 pytest **`1070 passed`**（2026-12-31 复冻快照实测 `1070 passed in 47.89s`；构成为 M7/M8 离线基线 **927** 项＋四个 `test_llm_*.py` 合计 **79** 项（含新增 4 个温度参数化用例）＋`test_feedback_chat.py` **64** 项）。其中 `1066 passed` 是第 3 轮本地离线独立审查时的历史基线；后续因真实视觉模型只接受 `temperature=1` 的用户授权最小解冻增加了 4 个 `test_client_temperature_by_feature` 参数化用例并重新通过独立离线复核。严格 YAML **32／32** 通过、39 条规则与 190 个样本覆盖检查通过、`python -m pip check` 输出 `No broken requirements found.`、`git diff --check` 无错误。
 
-**基线快照区分（勿混写）**：`927 passed` 是 M7/M8 离线阶段及上一版公开快照 `public-v2`（提交 `7def418`）对应的离线基线（该基线实测 `927 passed in 45.04s`，其中原公开基线 878 项、M7/M8 集成与整改新增 49 项）；含 M9 的当前版本及同步后的课程报告 `.tex` 源稿按 **`1066`** 离线回归口径表述。`public-v2` 保持为不含 M9 的历史 927 基线。上述数字均只代表离线测试，不代表真实平台长期双轨、真实在线模型 API 或云端部署验收。
+**基线快照区分（勿混写）**：`927 passed` 是 M7/M8 离线阶段的历史离线基线；`1066 passed` 是 M9 第 3 轮离线独立审查基线；当前同步公开代码按 **`1070`** 离线回归口径表述。`public-v2` 保持为不含 M9 的历史 927 基线。离线测试通过本身不替代真实平台长期双轨或云端部署验收。
 
 ## 5. 真实适配器、来源装配与本地调度的边界
 
@@ -187,7 +187,7 @@ python -m bookkeeper.cli.main metrics --db /tmp/bk-demo/run.db
 - **淘宝真实接入未通过验收**：`taobao_webbridge.py` 对任何区间外订单整批拒绝（`filtered_result_contains_out_of_range_orders`），部分页、未确认末页、未解释警告均硬失败。但既有真实页面验证中日期筛选未被证明生效（多次结果作废或页数上限安全失败），因此**真实淘宝日期筛选、空结果确认与多页完整遍历均未通过**。适配器只有在完整区间覆盖证据成立时才返回成功。
 - **灵光仅完成一次窄区间真实查询与原标识恢复**：真实窄区间 `[2026-12-23, 2026-12-30)` 首次查询取得 17 条观察（笔数与金额合计内部自洽，初因生命周期警告被完整性门禁拦截；窄白名单复核后凭 sidecar 恢复原 `query_id` 取答成功、未二次 `ask`，解析完整性门禁通过，见 `开发文档/M7-真实窄区间验证记录.md`——该记录仅供本地核对，不进入公开白名单）。但这**尚未做独立账单笔数/金额双轨核对，未连接正式库/游标或正式入账，也未验证无人值守**。灵光只读适配器未经重新授权和私有环境配置不应运行真实查询脚本。
 - **长期验收与云端部署未完成**：M7 离线集成与本地调度通过**不等于**连续四个周批次双轨核对通过（连续四周双轨未开启、未验收）；OpenClaw 部署、真实触发与 Cron 按用户决定**暂缓**，未开发、未部署、未验收。
-- 不要在公开仓库提交 `.env`、Cookie、数据库、`local-private/` 或任何运行截图。真实测试须在单独私有目录和一次性数据库中进行。
+- 不要在公开仓库提交 `.env`、Cookie、数据库或 `local-private/`。真实平台账单截图、含私有信息的运行截图不得进入公开仓库；仅 `Agent-Final-Report/` 内经白名单审查的合成或脱敏说明图可按报告白名单收录。真实测试须在单独私有目录和一次性数据库中进行。
 
 ## 6. 统一大模型配置与使用边界
 
@@ -334,9 +334,11 @@ PYTHONPATH=src python -m bookkeeper.cli.main reports explain \
 
 启用云端模型后，上传内容会离开本机：截图功能发送处理后的图片；`agent ask` 发送用户请求、工具 Schema 和后续工具结果；`issues chat` 发送当前可答候选摘要、当前配置类目选项和用户当轮原话；`issues explain`／`reports explain` 发送对应互动包／报告 JSON。API Key 仅用于请求头，不进入提示词、状态输出或受控错误。使用前应确认供应商的数据保留策略，敏感数据可改用支持兼容接口的本机模型服务。
 
-`tests/test_llm_config_client.py`、`test_llm_vision.py`、`test_llm_agent_narrative.py`、`test_llm_cli.py` 和 `test_feedback_chat.py` 使用合成密钥、假 client 或模拟 transport 离线验证配置、脱敏、超时／响应上限、候选合同、工具与写确认权限、反馈预检／对账和无 mock 回退。**M9 大模型接入与 `issues chat` 的本地离线独立审查已于 2026-12-31 完成第 3 轮定向复验并结论为“通过（仅限本地离线代码里程碑范围）”**：三轮共发现的 P1 R-01、P2 R-02～R-06／R2-01、P3 R-07 组与 R2-02 全部 `fixed_verified`，当前无 P0／P1／未决 P2／P3，独立审查方全量复跑 `1066 passed`。
+`tests/test_llm_config_client.py`、`test_llm_vision.py`、`test_llm_agent_narrative.py`、`test_llm_cli.py` 和 `test_feedback_chat.py` 使用合成密钥、假 client 或模拟 transport 离线验证配置、脱敏、超时／响应上限、候选合同、工具与写确认权限、反馈预检／对账和无 mock 回退。**M9 大模型接入与 `issues chat` 的本地离线独立审查已于 2026-12-31 完成第 3 轮定向复验并结论为“通过（仅限本地离线代码里程碑范围）”**：三轮共发现的 P1 R-01、P2 R-02～R-06／R2-01、P3 R-07 组与 R2-02 全部 `fixed_verified`。随后针对真实视觉模型温度限制的最小解冻改动也通过了全新上下文独立审查子代理离线复核（P0／P1／P2＝0），最新全量离线回归为 **`1070 passed`**。
 
-上述离线审查通过**不等于**任何特定供应商的实机在线验收，也不等于课程报告或公开仓库发布就绪：M9 继续保持 `online_verified: false` 与 `ONLINE_VERIFICATION_PENDING`，`final_status` 为 `OFFLINE_REVIEW_PASSED_ONLINE_VERIFICATION_PENDING`，真实多进程锁竞争压测同样未执行。下一步在线小样本验证须经用户单独授权供应商、模型、预算和合成样本范围后，在一次性数据库与合成样本上执行。本节 M9 代码说明、课程报告 `.tex` 源稿与 §4 的 `1066` 测试数对应含 M9 的当前公开版本；上一版公开快照 `public-v2`（`7def418`）保留为不含 M9 的 `927` 历史基线。
+**2026-12-31 真实模型小样本在线验证（合成数据＋一次性私有数据库）已完成**：文本模型 `deepseek-chat`（上游根地址 `https://api.deepseek.com`）与视觉模型 `kimi-for-coding`（上游根地址 `https://api.kimi.com/coding/v1`）经本机回环计数代理转发实测。因 `kimi-for-coding` 明确拒绝 `temperature=0`（HTTP 400：`only 1 is allowed for this model`），经用户明确授权走最小解冻流程：`vision` 请求发送 `temperature=1`，agent／interaction／report 文本请求仍发送 `temperature=0`。五类模型入口均完成真实验证：S0 默认离线闭环（0 调用）、`agent ask` 默认只读规划与 `--allow-write` 写确认拒绝／确认执行、`vision ingest --extractor llm` 真实候选与 `vision promote` 门禁后续链路、`issues explain` 只读派生解读、`issues chat` 部分回答警告后 `n` 取消零写入与两轮全答后 `y` 确认恢复批次、无关闲聊空答案不写库、`reports explain` 月报派生文字与快照哈希不变。在线全流程结论为 **PASS**（图面 6 个目标字段在正式 S2 中全部吻合；样本量小，不代表统计准确率）。
+
+请求经本机回环代理只是为了跨进程硬限流与计数，临时 YAML 的 `base_url` 写 `127.0.0.1`，生产代码的 `base_url` 仍按所配置的 OpenAI 兼容端点拼接 `/chat/completions`。全测试过程代理实测真实转发上游请求 **21 次**（其中模型名为 `kimi-for-coding` 的请求 **4 次**，包含 2 次预检/探针失败请求与 2 次成功真实视觉提取），守住 40／6 硬上限；未获取精确 token 计费值，费用记为未知（预算以次数硬上限兜底）。`llm preflight` 输出的 `online_verified` 字段在代码里仍有意固定为 `false`（仅表示预检不发请求），在线验证事实以上述实测与验证记录为准；详细本地验证记录未纳入公开包，验证范围与边界见报告第 3 章。
 
 ## 7. 报告编译
 

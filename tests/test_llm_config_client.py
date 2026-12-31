@@ -121,7 +121,24 @@ def test_client_uses_bearer_header_and_parses_fenced_json():
     assert result == {"ok": True}
     assert captured["url"] == "https://api.example.test/v1/chat/completions"
     assert captured["body"]["model"] == "text-model"
+    assert captured["body"]["temperature"] == 0
     assert captured["headers"]["Authorization"] == "Bearer synthetic-secret-key"
+
+
+@pytest.mark.parametrize("feature,expected", [
+    ("vision", 1), ("agent", 0), ("interaction", 0), ("report", 0),
+])
+def test_client_temperature_by_feature(feature, expected):
+    captured = {}
+
+    def transport(url, body, headers, timeout, limit):
+        captured.update(json.loads(body))
+        return json.dumps({"choices": [{"message": {
+            "content": "{\"ok\": true}"}}]}).encode()
+
+    LLMClient(_settings(), transport=transport).complete_json(
+        feature=feature, messages=[{"role": "user", "content": "hello"}])
+    assert captured["temperature"] == expected
 
 
 @pytest.mark.parametrize("raw,code", [

@@ -1,21 +1,19 @@
-# 私有运行数据、凭据与 sidecar
+# 真实账户凭据、sidecar、私有 capture、隔离运行时与真实验证输出
 local-private/
 sidecar/
 credentials.json
 pending.jsonl
+
+# 环境配置与密钥文件
 .env
 .env.*
 !.env.example
 
-# 过程文档与旧历史归档（白名单外，不作为公开源码）
-开发文档/
-历史参考/
-
-# 数据库与本地备份
-*.db
-*.db-*
+# 本地数据库、证据库与备份
 *.sqlite
 *.sqlite3
+*.db
+*.db-*
 *.sqlite-shm
 *.sqlite-wal
 *.sqlite-journal
@@ -34,26 +32,20 @@ htmlcov/
 venv/
 node_modules/
 
-# 系统与编辑器临时文件
+# 操作系统与编辑器临时文件
 .DS_Store
 ._*
 *.swp
 *.tmp
 
-# 压缩包、PDF 与报告预览产物（最终含身份 PDF 仅私交教师）
+# 压缩包、PDF 与第三方辅导资料不进入源码基线
 *.zip
 *.pdf
-pdf-qa/
 
-# LaTeX 辅助文件
-*.aux
-*.bbl
-*.blg
-*.out
-*.toc
-*.lof
-*.lot
-*.log
-*.fdb_latexmk
-*.fls
-*.synctex.gz
+# Overleaf 本地编译产物与 QA 图像
+Agent-Final-Report/pdf-qa/
+Agent-Final-Report/*.aux
+Agent-Final-Report/*.bbl
+Agent-Final-Report/*.blg
+Agent-Final-Report/*.out
+Agent-Final-Report/*.log
